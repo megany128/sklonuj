@@ -166,10 +166,12 @@ export async function syncStreakToSupabase(supabase: SupabaseClient): Promise<vo
 }
 
 /**
- * Load streak data from `user_progress` and merge with localStorage
- * (use MAX for streak values, latest date for last_practice_date).
+ * Load streak data from `user_progress` and replace the local streak with it.
+ * Returns true when the local streak now mirrors the account's, so pushing
+ * it straight back would write the row for nothing; false when nothing was
+ * loaded (error, no row yet, unexpected shape).
  */
-export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<void> {
+export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<boolean> {
 	const { data, error } = await supabase
 		.from('user_progress')
 		.select('current_streak, longest_streak, last_practice_date')
@@ -177,10 +179,10 @@ export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<
 
 	if (error) {
 		console.error('Failed to load streak from Supabase:', error);
-		return;
+		return false;
 	}
 
-	if (!data) return;
+	if (!data) return false;
 
 	interface StreakRow {
 		current_streak: number | null;
@@ -202,7 +204,7 @@ export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<
 
 	if (!isStreakRow(data)) {
 		console.warn('Unexpected shape for user_progress streak row; skipping remote merge.');
-		return;
+		return false;
 	}
 
 	const remoteCurrentStreak = data.current_streak ?? 0;
@@ -217,4 +219,5 @@ export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<
 		longestStreak: remoteLongestStreak,
 		lastPracticeDate: remoteLastPracticeDate
 	});
+	return true;
 }

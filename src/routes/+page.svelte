@@ -229,8 +229,18 @@
 
 	let user = $derived(page.data.user);
 
-	// Debounced sync to Supabase via server API (browser client auth is unreliable)
+	// Sync to Supabase via server API (browser client auth is unreliable).
+	// Progress, today's session and deck totals travel in one request, sent at
+	// most once per SYNC_INTERVAL_MS: every request wakes the whole database
+	// stack, which on the smallest Supabase instance is paged out to disk, so
+	// a request per answer was spending its disk budget. Whatever is pending
+	// is flushed when the tab is hidden or closed and when the page is left.
+	const SYNC_INTERVAL_MS = 10_000;
 	let syncTimer: ReturnType<typeof setTimeout> | null = null;
+	let progressDirty = false;
+	let sessionDirty = false;
+	/** Deck totals as last accepted by the server, so unchanged totals are not resent. */
+	let syncedDeckJson: string | null = null;
 
 	// Browsers cap keepalive request bodies at 64 KiB and reject bigger ones
 	// before they leave the page. lemmaScores grows with lemmas × case × number
@@ -241,10 +251,24 @@
 		return new Blob([body]).size <= KEEPALIVE_BODY_LIMIT;
 	}
 
-	/** The progress sync request, built once so the debounced and unload paths cannot drift. */
-	function buildProgressSyncRequest(current: Progress): RequestInit {
-		const body = JSON.stringify({
-			progress: {
+	/**
+	 * Send everything that changed since the last sync in one request. Past
+	 * the keepalive cap the request may not survive an unload; the previous
+	 * flush is at most SYNC_INTERVAL_MS old, and the next visit resends the
+	 * full progress, so that is an acceptable best effort.
+	 */
+	function flushSync(): void {
+		if (syncTimer) {
+			clearTimeout(syncTimer);
+			syncTimer = null;
+		}
+		if (!user || (!progressDirty && !sessionDirty)) return;
+
+		const payload: Record<string, unknown> = {};
+		let deckJson: string | null = null;
+		if (progressDirty) {
+			const current: Progress = get(progress);
+			payload['progress'] = {
 				level: current.level,
 				caseScores: current.caseScores,
 				paradigmScores: current.paradigmScores,
@@ -252,35 +276,66 @@
 				cellSchedule: current.cellSchedule,
 				lastSession: current.lastSession,
 				longestStreak: current.longestStreak
-			},
-			// Deck totals ride along, so they share the debounce after each
-			// answer and the flush when the tab closes.
-			deckProgress: loadDeckProgress()
-		});
-		return {
+			};
+			const deck = loadDeckProgress();
+			const json = JSON.stringify(deck);
+			if (json !== syncedDeckJson) {
+				payload['deckProgress'] = deck;
+				deckJson = json;
+			}
+		}
+		if (sessionDirty) {
+			payload['session'] = {
+				sessionDate: getTodayDate(),
+				questionsAttempted: todayAttempted,
+				questionsCorrect: todayCorrect,
+				caseScores: todayCaseScores
+			};
+		}
+		const sentProgress = progressDirty;
+		const sentSession = sessionDirty;
+		progressDirty = false;
+		sessionDirty = false;
+
+		const body = JSON.stringify(payload);
+		// keepalive lets the request complete through navigation and unload
+		// so the server doesn't see the connection get aborted mid-flight.
+		fetch('/api/sync', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			keepalive: fitsKeepalive(body),
 			body
-		};
+		})
+			.then(async (res) => {
+				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+				if (deckJson === null) return;
+				// A failed deck merge doesn't fail the sync, so only the
+				// server's word that it stored them retires these totals.
+				const reply: unknown = await res.json();
+				if (isRecord(reply) && reply['deckSaved'] === true) syncedDeckJson = deckJson;
+			})
+			.catch(() => {
+				// Leave it for the next flush; the next answer schedules one.
+				progressDirty ||= sentProgress;
+				sessionDirty ||= sentSession;
+			});
+	}
+
+	function scheduleSync(): void {
+		if (!user || syncTimer) return;
+		syncTimer = setTimeout(flushSync, SYNC_INTERVAL_MS);
 	}
 
 	function scheduleSyncToSupabase(): void {
 		if (!user) return;
-		if (syncTimer) clearTimeout(syncTimer);
-		syncTimer = setTimeout(() => {
-			const current = get(progress);
-			// keepalive lets the request complete through client-side navigation
-			// so the server doesn't see the connection get aborted mid-flight.
-			fetch('/api/sync', buildProgressSyncRequest(current)).catch(() => {});
-		}, 1000);
+		progressDirty = true;
+		scheduleSync();
 	}
 
 	// Practice session tracking (per-day upsert)
 	let todayAttempted = $state(0);
 	let todayCorrect = $state(0);
 	let todayCaseScores = $state<Record<string, { attempted: number; correct: number }>>({});
-	let sessionSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	let guestSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	// Anonymous leaderboard identity (localStorage + cookie, see $lib/engine/guest-id).
 	// Set once in the init effect; null while signed in or before hydration.
@@ -299,46 +354,36 @@
 
 	function scheduleSessionSync(): void {
 		if (!user) return;
-		if (sessionSyncTimer) clearTimeout(sessionSyncTimer);
-		sessionSyncTimer = setTimeout(() => {
-			fetch('/api/sync', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				keepalive: true,
-				body: JSON.stringify({
-					session: {
-						sessionDate: getTodayDate(),
-						questionsAttempted: todayAttempted,
-						questionsCorrect: todayCorrect,
-						caseScores: todayCaseScores
-					}
-				})
-			}).catch(() => {});
-		}, 1000);
+		sessionDirty = true;
+		scheduleSync();
 	}
 
 	/**
-	 * Guest counterpart of scheduleSessionSync: push today's cumulative totals
+	 * Guest counterpart of the session sync: push today's cumulative totals
 	 * (from the localStorage guest-session record) to the guest leaderboard
 	 * table. The server merges per-field MAX, so resends are harmless.
 	 */
+	function flushGuestSessionSync(): void {
+		if (!guestSyncTimer) return;
+		clearTimeout(guestSyncTimer);
+		guestSyncTimer = null;
+		const today = getTodayGuestSession();
+		if (user || today === null) return;
+		fetch('/api/leaderboard/guest', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			keepalive: true,
+			body: JSON.stringify({
+				sessionDate: today.sessionDate,
+				questionsAttempted: today.questionsAttempted,
+				questionsCorrect: today.questionsCorrect
+			})
+		}).catch(() => {});
+	}
+
 	function scheduleGuestSessionSync(): void {
-		if (user || guestId === null) return;
-		if (guestSyncTimer) clearTimeout(guestSyncTimer);
-		guestSyncTimer = setTimeout(() => {
-			const today = getTodayGuestSession();
-			if (today === null) return;
-			fetch('/api/leaderboard/guest', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				keepalive: true,
-				body: JSON.stringify({
-					sessionDate: today.sessionDate,
-					questionsAttempted: today.questionsAttempted,
-					questionsCorrect: today.questionsCorrect
-				})
-			}).catch(() => {});
-		}, 1000);
+		if (user || guestId === null || guestSyncTimer) return;
+		guestSyncTimer = setTimeout(flushGuestSessionSync, SYNC_INTERVAL_MS);
 	}
 
 	function recordSessionActivity(correct: boolean, caseKey?: string): void {
@@ -2491,6 +2536,37 @@
 		return false;
 	}
 
+	// Its own effect, with nothing reactive read in its body, so the listeners
+	// live exactly as long as the page does.
+	$effect(() => {
+		// Flush pending syncs when the tab is hidden or closed, to avoid data
+		// loss. `visibilitychange` is the one event phones reliably fire when
+		// the browser is backgrounded or the tab swiped away.
+		// sendBeacon does not reliably send Origin or Content-Type: application/json,
+		// so the server's CSRF/content-type checks would silently reject it.
+		// fetch with keepalive:true is the spec-recommended replacement and sends
+		// full headers while surviving page unload.
+		function flushPendingSyncs(): void {
+			flushSync();
+			flushGuestSessionSync();
+		}
+		function handleVisibilityChange(): void {
+			if (document.visibilityState === 'hidden') flushPendingSyncs();
+		}
+
+		window.addEventListener('beforeunload', flushPendingSyncs);
+		window.addEventListener('pagehide', flushPendingSyncs);
+		document.addEventListener('visibilitychange', handleVisibilityChange);
+
+		return () => {
+			window.removeEventListener('beforeunload', flushPendingSyncs);
+			window.removeEventListener('pagehide', flushPendingSyncs);
+			document.removeEventListener('visibilitychange', handleVisibilityChange);
+			// Leaving for another page of the app: send what is pending now.
+			flushPendingSyncs();
+		};
+	});
+
 	// Initialize on mount and clean up timer on destroy
 	$effect(() => {
 		if (initialized) return;
@@ -2684,56 +2760,10 @@
 		}
 		wordsLoading = false;
 
-		// Flush pending syncs on page unload to avoid data loss.
-		// sendBeacon does not reliably send Origin or Content-Type: application/json,
-		// so the server's CSRF/content-type checks would silently reject it.
-		// fetch with keepalive:true is the spec-recommended replacement and sends
-		// full headers while surviving page unload.
-		function handleBeforeUnload(): void {
-			if (syncTimer) {
-				clearTimeout(syncTimer);
-				syncTimer = null;
-				const current = get(progress);
-				// Past the keepalive cap the request may not survive unload; the
-				// debounced sync a second after each answer has already sent the
-				// same progress, so that is an acceptable best effort.
-				fetch('/api/sync', buildProgressSyncRequest(current)).catch(() => {});
-			}
-			if (sessionSyncTimer) {
-				clearTimeout(sessionSyncTimer);
-				sessionSyncTimer = null;
-				fetch('/api/sync', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					keepalive: true,
-					body: JSON.stringify({
-						session: {
-							sessionDate: getTodayDate(),
-							questionsAttempted: todayAttempted,
-							questionsCorrect: todayCorrect,
-							caseScores: todayCaseScores
-						}
-					})
-				}).catch(() => {});
-			}
-		}
-
-		window.addEventListener('beforeunload', handleBeforeUnload);
-
 		return () => {
-			window.removeEventListener('beforeunload', handleBeforeUnload);
 			if (advanceTimer !== null) {
 				clearTimeout(advanceTimer);
 				advanceTimer = null;
-			}
-			if (syncTimer) {
-				clearTimeout(syncTimer);
-			}
-			if (sessionSyncTimer) {
-				clearTimeout(sessionSyncTimer);
-			}
-			if (guestSyncTimer) {
-				clearTimeout(guestSyncTimer);
 			}
 			if (leaderboardRefreshTimer) {
 				clearInterval(leaderboardRefreshTimer);

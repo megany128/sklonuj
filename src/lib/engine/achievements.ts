@@ -575,13 +575,18 @@ export async function syncBadgesToSupabase(supabase: SupabaseClient): Promise<vo
 }
 
 /**
- * Fetch badges from `user_badges` and merge with localStorage (union of both).
- * The earliest earnedAt is kept when both sides have the same badge.
+ * Fetch badges from `user_badges` and replace the local set with them.
+ * Returns true when the local set now mirrors the account's, so upserting it
+ * straight back would write every row for nothing; false when nothing was
+ * loaded. Pass `knownUserId` when the caller already has the signed-in id,
+ * to save a round trip to the auth server.
  */
-export async function loadBadgesFromSupabase(supabase: SupabaseClient): Promise<void> {
-	const { data: userData } = await supabase.auth.getUser();
-	const userId = userData?.user?.id;
-	if (!userId) return;
+export async function loadBadgesFromSupabase(
+	supabase: SupabaseClient,
+	knownUserId?: string
+): Promise<boolean> {
+	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
+	if (!userId) return false;
 
 	const { data, error } = await supabase
 		.from('user_badges')
@@ -590,7 +595,7 @@ export async function loadBadgesFromSupabase(supabase: SupabaseClient): Promise<
 
 	if (error) {
 		console.error('Failed to load badges from Supabase:', error);
-		return;
+		return false;
 	}
 
 	interface BadgeRow {
@@ -626,4 +631,5 @@ export async function loadBadgesFromSupabase(supabase: SupabaseClient): Promise<
 	}
 
 	saveEarnedBadges(remoteBadges);
+	return true;
 }

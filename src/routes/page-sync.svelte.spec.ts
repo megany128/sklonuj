@@ -1,0 +1,143 @@
+import { page } from 'vitest/browser';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isRecord } from '$lib/utils/is-record';
+
+vi.mock('$app/state', () => ({
+	page: {
+		url: new URL('http://localhost:5173/'),
+		params: {},
+		route: { id: '/' },
+		status: 200,
+		error: null,
+		data: { user: { id: '00000000-0000-4000-8000-000000000001', email: 'learner@example.test' } },
+		form: null,
+		state: {}
+	},
+	navigating: {
+		from: null,
+		to: null,
+		type: null,
+		willUnload: false,
+		delta: 0,
+		complete: Promise.resolve()
+	},
+	updated: { current: false, check: () => Promise.resolve(false) }
+}));
+
+vi.mock('$app/paths', () => ({
+	base: '',
+	assets: '',
+	resolve: (path: string) => path
+}));
+
+const { default: Page } = await import('./+page.svelte');
+const { render, cleanup } = await import('vitest-browser-svelte');
+const { setLevel } = await import('$lib/engine/progress');
+
+/** Bodies of every POST the page made to /api/sync, in order. */
+let syncPosts: Record<string, unknown>[] = [];
+const realFetch = window.fetch.bind(window);
+
+function requestUrl(input: RequestInfo | URL): string {
+	if (typeof input === 'string') return input;
+	if (input instanceof URL) return input.href;
+	return input.url;
+}
+
+function jsonResponse(body: unknown): Response {
+	return new Response(JSON.stringify(body), {
+		status: 200,
+		headers: { 'Content-Type': 'application/json' }
+	});
+}
+
+async function answerOneQuestion(): Promise<void> {
+	render(Page);
+	const skip = page.getByRole('button', { name: 'Skip', exact: true });
+	await expect.element(skip).toBeInTheDocument();
+	await skip.click();
+	// The answer is recorded once the feedback replaces the Skip button.
+	await expect.element(skip).not.toBeInTheDocument();
+}
+
+function wait(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe('signed-in sync batching', () => {
+	beforeEach(() => {
+		cleanup();
+		localStorage.clear();
+		localStorage.setItem('sklonuj_onboarded', '1');
+		localStorage.setItem(
+			'sklonuj_seen_cards',
+			JSON.stringify(['gen', 'dat', 'acc', 'voc', 'loc', 'ins'].map((c) => `case:${c}`))
+		);
+		// Only typed-answer questions, so there is always a Skip button
+		// (case identification has none).
+		const typedOnly = {
+			selectedCases: ['nom', 'gen', 'dat', 'acc', 'voc', 'loc', 'ins'],
+			selectedDrillTypes: ['form_production'],
+			numberMode: 'sg',
+			contentMode: 'nouns',
+			wordMode: 'nouns'
+		};
+		localStorage.setItem('sklonuj_settings', JSON.stringify(typedOnly));
+		localStorage.setItem('sklonuj_level_settings', JSON.stringify({ A1: typedOnly }));
+		setLevel('A1');
+		syncPosts = [];
+		vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			const url = requestUrl(input);
+			if (!url.includes('/api/sync')) return realFetch(input, init);
+			if (init?.method !== 'POST') return Promise.resolve(jsonResponse({ todaySession: null }));
+			const parsed: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+			if (isRecord(parsed)) syncPosts.push(parsed);
+			return Promise.resolve(jsonResponse({ ok: true }));
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+
+	it('holds an answer back, then sends progress and session in one request', async () => {
+		await answerOneQuestion();
+
+		// The old code sent two requests one second after the answer.
+		await wait(2500);
+		expect(syncPosts).toHaveLength(0);
+
+		await expect.poll(() => syncPosts.length, { timeout: 12_000 }).toBe(1);
+		const body = syncPosts[0];
+		expect(isRecord(body['progress'])).toBe(true);
+		const session = body['session'];
+		expect(isRecord(session) && session['questionsAttempted']).toBe(1);
+
+		// Nothing more is pending, so nothing more is sent.
+		await wait(1500);
+		expect(syncPosts).toHaveLength(1);
+	}, 30_000);
+
+	it('sends the pending answer at once when the tab is closed', async () => {
+		await answerOneQuestion();
+		expect(syncPosts).toHaveLength(0);
+
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(1);
+		expect(isRecord(syncPosts[0]['progress'])).toBe(true);
+		expect(isRecord(syncPosts[0]['session'])).toBe(true);
+
+		// The timer was cancelled with the flush: no second copy later.
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(1);
+	});
+
+	it('sends the pending answer when the page is left for another route', async () => {
+		await answerOneQuestion();
+		expect(syncPosts).toHaveLength(0);
+
+		cleanup();
+		expect(syncPosts).toHaveLength(1);
+	});
+});
