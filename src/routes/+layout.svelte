@@ -70,18 +70,22 @@
 		}
 		badgeStreakSyncInFlight = (async () => {
 			try {
-				await loadBadgesFromSupabase(client);
+				// Each load below says whether the local copy now mirrors the
+				// account's. When it does, pushing it straight back would rewrite
+				// the same rows on every page load, so the push is only the
+				// fallback for a load that got nothing.
+				const badgesLoaded = await loadBadgesFromSupabase(client, userId);
 				// Backfill context-free badges (centurion, case_cracker, etc.) from
 				// server-loaded progress so badges aren't lost when localStorage was
 				// empty / cleared but progress lives on the server.
 				const lastSession = get(progress).lastSession;
 				const proxy = lastSession ? `${lastSession}T00:00:00.000Z` : undefined;
 				recomputeProgressBasedBadges(client, proxy);
-				await syncBadgesToSupabase(client);
-				await loadStreakFromSupabase(client);
-				await syncStreakToSupabase(client);
-				await loadMistakesFromSupabase(client);
-				await syncMistakesToSupabase(client);
+				if (!badgesLoaded) await syncBadgesToSupabase(client);
+				if (!(await loadStreakFromSupabase(client))) await syncStreakToSupabase(client);
+				if (!(await loadMistakesFromSupabase(client, userId))) {
+					await syncMistakesToSupabase(client, userId);
+				}
 				await syncDeckProgress(client);
 				badgeStreakSyncedUserId = userId;
 			} catch (err) {

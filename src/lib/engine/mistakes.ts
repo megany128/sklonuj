@@ -277,12 +277,14 @@ export function getUniqueMistakeKeys(): Array<{
 /**
  * Upsert localStorage mistakes to the remote `user_mistakes` table.
  */
-export async function syncMistakesToSupabase(supabase: SupabaseClient): Promise<void> {
+export async function syncMistakesToSupabase(
+	supabase: SupabaseClient,
+	knownUserId?: string
+): Promise<void> {
 	const local = get(mistakeRecords);
 	if (local.length === 0) return;
 
-	const { data: userData } = await supabase.auth.getUser();
-	const userId = userData?.user?.id;
+	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
 	if (!userId) return;
 
 	// Strip sentence from form_production records before syncing
@@ -311,12 +313,17 @@ export async function syncMistakesToSupabase(supabase: SupabaseClient): Promise<
  * Fetch mistakes from `user_mistakes` and merge with localStorage (union of
  * both, deduped by lemma+case+number+timestamp). Pushes the merged result
  * back to Supabase if it diverges from the remote, so a guest's pre-login
- * mistakes aren't silently dropped on first sign-in.
+ * mistakes aren't silently dropped on first sign-in. Returns true when the
+ * account's row was read and reconciled (so it already matches the local
+ * list), false when nothing was loaded. Pass `knownUserId` when the caller
+ * already has the signed-in id, to save a round trip to the auth server.
  */
-export async function loadMistakesFromSupabase(supabase: SupabaseClient): Promise<void> {
-	const { data: userData } = await supabase.auth.getUser();
-	const userId = userData?.user?.id;
-	if (!userId) return;
+export async function loadMistakesFromSupabase(
+	supabase: SupabaseClient,
+	knownUserId?: string
+): Promise<boolean> {
+	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
+	if (!userId) return false;
 
 	const { data, error } = await supabase
 		.from('user_mistakes')
@@ -326,7 +333,7 @@ export async function loadMistakesFromSupabase(supabase: SupabaseClient): Promis
 
 	if (error) {
 		console.error('Failed to load mistakes from Supabase:', error);
-		return;
+		return false;
 	}
 
 	// Mistakes on removed words are dropped here, as they are when reading
@@ -387,6 +394,7 @@ export async function loadMistakesFromSupabase(supabase: SupabaseClient): Promis
 		}
 	}
 	if (diverged) {
-		await syncMistakesToSupabase(supabase);
+		await syncMistakesToSupabase(supabase, userId);
 	}
+	return true;
 }
