@@ -306,12 +306,13 @@
 			keepalive: fitsKeepalive(body),
 			body
 		})
-			.then((res) => {
-				if (res.ok) {
-					if (deckJson !== null) syncedDeckJson = deckJson;
-					return;
-				}
-				throw new Error(`sync failed: ${res.status}`);
+			.then(async (res) => {
+				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+				if (deckJson === null) return;
+				// A failed deck merge doesn't fail the sync, so only the
+				// server's word that it stored them retires these totals.
+				const reply: unknown = await res.json();
+				if (isRecord(reply) && reply['deckSaved'] === true) syncedDeckJson = deckJson;
 			})
 			.catch(() => {
 				// Leave it for the next flush; the next answer schedules one.

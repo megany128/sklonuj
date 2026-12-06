@@ -507,11 +507,15 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	// Deck totals: merged per deck under a row lock (migration 041). They are
 	// a nicety, so nothing here fails the sync: a malformed payload is
 	// skipped, and so is a database where the function isn't installed yet.
+	// The response says whether they were stored (`deckSaved`), because the
+	// client stops resending totals it believes the account already has.
 	const deckProgress = sanitizeDeckProgress(body['deckProgress']);
+	let deckSaved = false;
 	if (Object.keys(deckProgress).length > 0) {
 		const { error: deckError } = await supabase.rpc('merge_deck_progress', {
 			p_incoming: deckProgress
 		});
+		deckSaved = !deckError;
 		if (deckError && !isMissingFunctionError(deckError)) {
 			console.error('sync: failed to merge deck progress', deckError);
 		}
@@ -555,5 +559,5 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		}
 	}
 
-	return json({ ok: true });
+	return json({ ok: true, deckSaved });
 };

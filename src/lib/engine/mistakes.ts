@@ -275,17 +275,18 @@ export function getUniqueMistakeKeys(): Array<{
 }
 
 /**
- * Upsert localStorage mistakes to the remote `user_mistakes` table.
+ * Upsert localStorage mistakes to the remote `user_mistakes` table. Returns
+ * false when there was something to save and it was not saved.
  */
 export async function syncMistakesToSupabase(
 	supabase: SupabaseClient,
 	knownUserId?: string
-): Promise<void> {
+): Promise<boolean> {
 	const local = get(mistakeRecords);
-	if (local.length === 0) return;
+	if (local.length === 0) return true;
 
 	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
-	if (!userId) return;
+	if (!userId) return false;
 
 	// Strip sentence from form_production records before syncing
 	const cleaned: MistakeRecord[] = local.map((m) => {
@@ -306,7 +307,9 @@ export async function syncMistakesToSupabase(
 
 	if (error) {
 		console.error('Failed to sync mistakes to Supabase:', error);
+		return false;
 	}
+	return true;
 }
 
 /**
@@ -314,8 +317,8 @@ export async function syncMistakesToSupabase(
  * both, deduped by lemma+case+number+timestamp). Pushes the merged result
  * back to Supabase if it diverges from the remote, so a guest's pre-login
  * mistakes aren't silently dropped on first sign-in. Returns true when the
- * account's row was read and reconciled (so it already matches the local
- * list), false when nothing was loaded. Pass `knownUserId` when the caller
+ * account's row now matches the local list (read, and saved back if it had
+ * diverged), false when nothing was loaded or that save failed. Pass `knownUserId` when the caller
  * already has the signed-in id, to save a round trip to the auth server.
  */
 export async function loadMistakesFromSupabase(
@@ -393,8 +396,6 @@ export async function loadMistakesFromSupabase(
 			}
 		}
 	}
-	if (diverged) {
-		await syncMistakesToSupabase(supabase, userId);
-	}
+	if (diverged) return syncMistakesToSupabase(supabase, userId);
 	return true;
 }
