@@ -5,33 +5,10 @@ import { createClient } from '@supabase/supabase-js';
 import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
 import { generateAlias } from '$lib/engine/leaderboard-alias';
+import { practiceWeek } from '$lib/utils/practice-week';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function toDateString(d: Date): string {
-	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** Returns the Monday of the current week as a YYYY-MM-DD string. */
-function getCurrentWeekMonday(): string {
-	const now = new Date();
-	const day = now.getDay();
-	const diff = day === 0 ? 6 : day - 1;
-	const monday = new Date(now);
-	monday.setDate(now.getDate() - diff);
-	return toDateString(monday);
-}
-
-/** Returns the Sunday ending the current week as a YYYY-MM-DD string. */
-function getCurrentWeekSundayEnd(): string {
-	const now = new Date();
-	const day = now.getDay();
-	const daysUntilSunday = day === 0 ? 0 : 7 - day;
-	const sunday = new Date(now);
-	sunday.setDate(now.getDate() + daysUntilSunday);
-	return toDateString(sunday);
 }
 
 export interface GlobalLeaderboardEntry {
@@ -277,8 +254,9 @@ export async function computeGlobalLeaderboard(
 	}
 	const aggClient = createClient(supabaseUrl, serviceRoleKey);
 
-	const weekMonday = getCurrentWeekMonday();
-	const weekSunday = getCurrentWeekSundayEnd();
+	// The week turns over with the practice day (Monday 05:00 UTC), so an
+	// answer always counts for the week the board is showing.
+	const { monday: weekMonday, sunday: weekSunday } = practiceWeek();
 
 	// The board and the viewer's own opt-in flag are independent — run them
 	// concurrently.
