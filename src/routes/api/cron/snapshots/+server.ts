@@ -190,8 +190,10 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	// Housekeeping that piggybacks on this schedule: drop guest leaderboard rows
-	// from before the current week's Monday — the board is weekly, so they can
-	// never score again (migration 037). Failure is logged, never fatal.
+	// from before the current practice week's Monday — the board is weekly, so
+	// they can never score again. The week turns over at Monday 05:00 UTC, in
+	// the function as on the board (migration 042). Failure is logged, never
+	// fatal.
 	let guestSessionsPruned = 0;
 	const { data: pruned, error: pruneError } = await adminClient.rpc(
 		'prune_guest_practice_sessions'

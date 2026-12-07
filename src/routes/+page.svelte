@@ -226,6 +226,7 @@
 	import posthog from '$lib/posthog';
 	import { BADGE_ICONS, BADGE_COLORS } from '$lib/data/badge-icons';
 	import type { Component } from 'svelte';
+	import { practiceDate } from '$lib/utils/practice-week';
 
 	let user = $derived(page.data.user);
 
@@ -344,12 +345,8 @@
 	let viewerId = $derived(user?.id ?? guestId);
 
 	function getTodayDate(): string {
-		// Must match server logic: before 5 AM UTC, treat previous day as "today"
-		// so late-night sessions stay grouped with the same calendar day.
-		const ms = Date.now();
-		const hours = Math.floor((ms % 86_400_000) / 3_600_000);
-		const d = new Date(hours < 5 ? ms - 86_400_000 : ms);
-		return d.toISOString().slice(0, 10);
+		// The practice day (it starts at 05:00 UTC), shared with the server.
+		return practiceDate();
 	}
 
 	function scheduleSessionSync(): void {

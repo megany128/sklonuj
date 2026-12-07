@@ -1,21 +1,9 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { practiceWeek } from '$lib/utils/practice-week';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Returns the Monday of the current week as a YYYY-MM-DD string. */
-function getCurrentWeekMonday(): string {
-	const now = new Date();
-	const day = now.getDay(); // 0=Sun, 1=Mon, ...
-	const diff = day === 0 ? 6 : day - 1;
-	const monday = new Date(now);
-	monday.setDate(now.getDate() - diff);
-	const y = monday.getFullYear();
-	const m = String(monday.getMonth() + 1).padStart(2, '0');
-	const d = String(monday.getDate()).padStart(2, '0');
-	return `${y}-${m}-${d}`;
 }
 
 const VALID_EMOJIS = new Set(['\u{1F525}', '\u{1F44F}']); // fire, clap
@@ -101,7 +89,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ error: 'Recipient is not a member of this class' }, { status: 400 });
 	}
 
-	const weekMonday = getCurrentWeekMonday();
+	// Same week as the board the reaction was given on (see practice-week.ts).
+	const weekMonday = practiceWeek().monday;
 	const today = new Date().toISOString().slice(0, 10);
 
 	// Check if already sent today to this person
