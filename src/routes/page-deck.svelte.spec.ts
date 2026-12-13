@@ -35,6 +35,8 @@ const { page: appPage } = await import('$app/state');
 const { setLevel } = await import('$lib/engine/progress');
 const { CHAPTER_STORAGE_KEY, parseChapterSelection, serializeChapterSelection } =
 	await import('$lib/engine/chapter-selection');
+const { FOCUS_DEFS } = await import('$lib/engine/focus');
+const { finishedIntro, lessonSteps } = await import('$lib/engine/deck-lessons');
 
 const DECK_QUERY = '?deck=kam-kde-odkud';
 
@@ -44,10 +46,25 @@ function skipIntros(): void {
 	localStorage.setItem(
 		'sklonuj_seen_cards',
 		JSON.stringify([
-			...['direction', 'verbs', 'demonstratives', 'numbers', 'determiners'].map((d) => `deck:${d}`),
+			...FOCUS_DEFS.map((d) => `deck:${d.id}`),
 			...['gen', 'dat', 'acc', 'voc', 'loc', 'ins'].map((c) => `case:${c}`)
 		])
 	);
+	// Every step of every deck's intro met.
+	localStorage.setItem(
+		'sklonuj_deck_intros',
+		JSON.stringify(
+			Object.fromEntries(FOCUS_DEFS.map((d) => [d.id, finishedIntro(lessonSteps(d.id))]))
+		)
+	);
+}
+
+/** The steps of a deck's intro met so far, as stored on the device. */
+function stepsMet(deck: string): string[] {
+	const stored: Record<string, { met: string[] }> = JSON.parse(
+		localStorage.getItem('sklonuj_deck_intros') ?? '{}'
+	);
+	return stored[deck]?.met ?? [];
 }
 
 describe('?deck= URL param', () => {
@@ -298,13 +315,91 @@ describe('?deck= URL param', () => {
 		await expect.element(card).toHaveTextContent('New deck');
 		await expect.element(card).toHaveTextContent('tenhle, tento');
 		await card.getByRole('button', { name: 'Start' }).click();
-		// The first question's case may have an intro of its own.
-		const caseCard = page.getByRole('button', { name: 'Got it' });
-		if (caseCard.elements().length > 0) await caseCard.click();
+		// Then the deck's first step, with the forms it is about.
+		await expect.element(card).toHaveTextContent('Ten, ta, to · 1 of 6');
+		await expect.element(card).toHaveTextContent('Nominative');
+		await expect.element(page.getByTestId('learning-card-table')).toHaveTextContent('ten');
+		expect(stepsMet('demonstratives')).toEqual([]);
+		await card.getByRole('button', { name: 'Got it' }).click();
+		// No general case card on top: the step has said what the case is for.
 		await expect.element(page.getByRole('textbox').first()).toBeInTheDocument();
+		expect(document.querySelector('[data-testid="learning-card"]')).toBeNull();
 		expect(JSON.parse(localStorage.getItem('sklonuj_seen_cards') ?? '[]')).toContain(
 			'deck:demonstratives'
 		);
+		expect(stepsMet('demonstratives')).toEqual(['nom']);
+		await expect.element(page.getByTestId('deck-intro')).toHaveTextContent('Intro: step 1 of 6');
+	});
+
+	it('introduces Kam? Kde? Odkud? one preposition at a time', async () => {
+		localStorage.setItem('sklonuj_onboarded', '1');
+		render(Page);
+
+		const card = page.getByTestId('learning-card');
+		await expect.element(card).toHaveTextContent('New deck');
+		await expect.element(card).not.toHaveTextContent('short steps');
+		await card.getByRole('button', { name: 'Start' }).click();
+		await expect.element(card).toHaveTextContent('do + genitive');
+		await expect.element(card).toHaveTextContent('Kam?');
+		await card.getByRole('button', { name: 'Got it' }).click();
+
+		// Only "do" has been met, so that is what gets asked.
+		await expect.element(page.getByTestId('deck-intro')).toHaveTextContent('Intro: step 1 of 7');
+		for (let i = 0; i < 6; i++) {
+			cleanup();
+			render(Page);
+			await expect.element(page.getByTestId('deck-banner')).toBeInTheDocument();
+			const banner = page.getByTestId('deck-banner').element().textContent ?? '';
+			const body = (document.body.textContent ?? '').replace(banner, '');
+			expect(body).toMatch(/(Jdu|Vracím se) do\b/);
+		}
+		expect(stepsMet('direction')).toEqual(['do']);
+	});
+
+	it('skipping the intro opens the whole deck, and it can be replayed', async () => {
+		localStorage.setItem('sklonuj_onboarded', '1');
+		render(Page);
+
+		const card = page.getByTestId('learning-card');
+		await card.getByRole('button', { name: 'Skip intro' }).click();
+		expect(document.querySelector('[data-testid="learning-card"]')).toBeNull();
+		expect(stepsMet('direction')).toEqual(['do', 'v', 'z', 'na-acc', 'na-loc', 'u', 'od']);
+
+		const intro = page.getByTestId('deck-intro');
+		await intro.getByRole('button', { name: 'Replay intro' }).click();
+		await expect.element(page.getByTestId('learning-card')).toHaveTextContent('do + genitive');
+		expect(stepsMet('direction')).toEqual([]);
+		// The banner's own way out, with the card still up.
+		await intro.getByRole('button', { name: 'Skip intro' }).click();
+		expect(document.querySelector('[data-testid="learning-card"]')).toBeNull();
+		await expect.element(intro.getByRole('button', { name: 'Replay intro' })).toBeInTheDocument();
+	});
+
+	it('the Pronouns deck opens at A2 and asks for a pronoun in a sentence', async () => {
+		appPage.url.search = '?deck=pronouns';
+		setLevel('A2');
+		localStorage.setItem('sklonuj_onboarded', '1');
+		render(Page);
+		await expect.element(page.getByTestId('deck-banner')).toHaveTextContent('Pronouns');
+
+		const card = page.getByTestId('learning-card');
+		await expect.element(card).toHaveTextContent('after a preposition');
+		await card.getByRole('button', { name: 'Start' }).click();
+		// The first step is the short accusative, with its table of forms.
+		await expect.element(card).toHaveTextContent('Accusative: mě, tě, ho');
+		const table = page.getByTestId('learning-card-table');
+		await expect.element(table).toHaveTextContent('ona');
+		await expect.element(table).toHaveTextContent('ji');
+		await card.getByRole('button', { name: 'Got it' }).click();
+
+		await expect.element(page.getByRole('textbox').first()).toBeInTheDocument();
+		expect(stepsMet('pronouns')).toEqual(['acc-bare']);
+		// Its words and exercise type are its own: the settings keep out of it.
+		await page.getByRole('button', { name: 'Exercise settings' }).click();
+		await expect.element(page.getByRole('group', { name: 'Content type' })).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('group', { name: 'Exercise type' }))
+			.not.toBeInTheDocument();
 	});
 
 	it('skips intros for a deck and cases the learner has already practised', async () => {

@@ -189,7 +189,9 @@ export function loadPronounTemplates(): SentenceTemplate[] {
 			number: entry.number,
 			trigger: entry.trigger,
 			why: entry.why,
-			difficulty: entry.difficulty
+			difficulty: entry.difficulty,
+			// Every pronoun sentence belongs to the Mě, tě, ho deck.
+			topics: ['pronouns']
 		};
 
 		if (entry.pronounCategory) {

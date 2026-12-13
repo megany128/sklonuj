@@ -63,6 +63,22 @@ describe('intro cards', () => {
 		expect(card.note?.bold).toBe('tenhle, tento');
 		expect(card.line.length).toBeLessThan(60);
 	});
+
+	it('offers to skip a deck’s intro, without counting its steps', () => {
+		const card = deckIntroCard('direction', 'Kam? Kde? Odkud?', true);
+		expect(card.eyebrow).toBe('New deck');
+		expect(card.secondary).toBe('Skip intro');
+		// With no intro ahead it is the plain card.
+		expect(deckIntroCard('direction', 'Kam? Kde? Odkud?').secondary).toBe('Skip');
+		expect(deckIntroCard('direction', 'Kam? Kde? Odkud?').eyebrow).toBe('New deck');
+	});
+
+	it('introduces the pronouns deck by its contrast: alone, and after a preposition', () => {
+		const card = deckIntroCard('pronouns', 'Pronouns');
+		expect(card.rows?.map((r) => r.label)).toEqual(['alone', 'after a preposition']);
+		expect(card.rows?.[0].phrases.map((ph) => ph.bold)).toEqual(['ho', 'mu']);
+		expect(card.rows?.[1].phrases.map((ph) => ph.bold)).toEqual(['něj', 'němu']);
+	});
 });
 
 describe('seen cards', () => {
