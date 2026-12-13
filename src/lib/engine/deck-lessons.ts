@@ -528,6 +528,21 @@ export function lessonStatus(
 	};
 }
 
+/**
+ * Whether the intro has reached the sentence's step, so it may be asked (a
+ * missed question waiting to come back, say). Always true once the intro is
+ * over, and for a sentence no step of the level covers.
+ */
+export function stepReached(
+	steps: readonly LessonStep[],
+	introduced: readonly string[],
+	template: SentenceTemplate
+): boolean {
+	if (lessonStatus(steps, introduced).next === null) return true;
+	const step = steps.find((s) => s.matches(template));
+	return step === undefined || introduced.includes(step.id);
+}
+
 export interface LessonPlan {
 	/** The step to introduce before the next question. */
 	present: LessonStep | null;

@@ -356,6 +356,32 @@ describe('?deck= URL param', () => {
 		expect(stepsMet('direction')).toEqual(['do']);
 	});
 
+	it('does not hold a returning learner to the intro when their answers arrive late', async () => {
+		const { applyAccountDeckProgress } = await import('$lib/engine/deck-progress');
+		localStorage.setItem('sklonuj_onboarded', '1');
+		render(Page);
+
+		// A new device: the deck opens as new, with an intro card up (its first
+		// card, or its first step if that one has been seen), and nothing is
+		// saved about its intro until the learner does something.
+		const card = page.getByTestId('learning-card');
+		await expect.element(card).toBeInTheDocument();
+		expect(localStorage.getItem('sklonuj_deck_intros')).toBeNull();
+
+		// The account's answers from another device land after the deck opened.
+		applyAccountDeckProgress({ direction: { attempts: 12, correct: 9, last: 1 } }, {});
+		await expect.element(page.getByTestId('deck-intro')).toHaveTextContent('Replay intro');
+
+		// Going on from the card already up asks from the whole deck: no step
+		// card follows, and the deck does not drop back into its intro.
+		await card.getByRole('button', { name: /^(Start|Got it)$/ }).click();
+		await expect
+			.poll(() => /Which case\?|What paradigm|Skip/.test(document.body.textContent ?? ''))
+			.toBe(true);
+		expect(document.querySelector('[data-testid="learning-card"]')).toBeNull();
+		await expect.element(page.getByTestId('deck-intro')).toHaveTextContent('Replay intro');
+	});
+
 	it('skipping the intro opens the whole deck, and it can be replayed', async () => {
 		localStorage.setItem('sklonuj_onboarded', '1');
 		render(Page);

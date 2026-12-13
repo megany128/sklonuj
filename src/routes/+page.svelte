@@ -139,6 +139,7 @@
 		planLesson,
 		saveIntro,
 		stepCard,
+		stepReached,
 		type DeckIntroState,
 		type LessonState,
 		type LessonStep
@@ -1845,6 +1846,11 @@
 	 * Where a deck's intro has got to. A deck never opened on this device
 	 * starts from nothing, unless it has answers already (from before intros
 	 * existed, or from another device): then there is nothing to introduce.
+	 *
+	 * Nothing is saved until the learner does something in the deck (meets a
+	 * step, answers, skips, replays). An account's answers can arrive after
+	 * the deck has opened, and an empty intro saved before them would hold a
+	 * returning learner to the first step.
 	 */
 	function introState(deck: FocusTopic, steps: readonly LessonStep[]): DeckIntroState {
 		const saved = lessonState[deck];
@@ -1852,6 +1858,21 @@
 		return (loadDeckProgress()[deck]?.attempts ?? 0) > 0
 			? finishedIntro(steps)
 			: { met: [], right: 0 };
+	}
+
+	/**
+	 * Fix the intro's state before the deck's first answer on this device is
+	 * counted: after it the deck has answers, and would read as finished.
+	 */
+	function pinIntro(deck: FocusTopic): void {
+		if (lessonState[deck] !== undefined) return;
+		lessonState = saveIntro(deck, introState(deck, deckSteps(deck)));
+	}
+
+	/** Whether the deck's intro has reached the sentence's step; true once it is over. */
+	function stepMet(deck: FocusTopic, template: SentenceTemplate): boolean {
+		const steps = deckSteps(deck);
+		return stepReached(steps, introState(deck, steps).met, template);
 	}
 
 	// How far the active deck's intro has got, for the banner.
@@ -1879,7 +1900,6 @@
 		const steps = deckSteps(deck);
 		if (steps.length === 0) return;
 		const intro = introState(deck, steps);
-		if (lessonState[deck] === undefined) lessonState = saveIntro(deck, intro);
 		// Under the learner's own case pick and number setting.
 		const cases = selectedCase === 'all' ? effectiveEnabledCases : [selectedCase];
 		const numbers = allowedNumbers();
@@ -1908,7 +1928,7 @@
 	/** Open the whole deck now: every step counts as met. */
 	function skipDeckIntro(deck: FocusTopic, from: 'card' | 'banner'): void {
 		const steps = deckSteps(deck);
-		const status = lessonStatus(steps, lessonState[deck]?.met ?? []);
+		const status = lessonStatus(steps, introState(deck, steps).met);
 		markCardSeen(`deck:${deck}`);
 		// Nothing left to skip: the card's second button only closed it.
 		if (status.next === null) return;
@@ -1956,6 +1976,7 @@
 		correct: boolean,
 		slot: { case: Case; number: Number_; hinted: boolean }
 	): void {
+		pinIntro(deck);
 		const saved = loadDeckProgress()[deck];
 		const before = saved?.attempts ?? 0;
 		const cells = activeDeckCells(deck);
@@ -3598,6 +3619,9 @@
 	function retryEligible(q: DrillQuestion): boolean {
 		if (!effectiveEnabledCases.includes(q.case)) return false;
 		if (activeFocus !== null && q.template.topics?.includes(activeFocus) !== true) return false;
+		// A miss from a step the intro has not reached (after a replay, say)
+		// waits for that step's card.
+		if (activeFocus !== null && !stepMet(activeFocus, q.template)) return false;
 		if (activeFocus === 'demonstratives' && deckWord !== null && q.adjective?.lemma !== deckWord) {
 			return false;
 		}
@@ -3747,10 +3771,13 @@
 			) {
 				// With its intro already over (skipped, or replayed and done) the
 				// card has nothing to offer to skip.
-				const ahead = lessonStatus(steps, lessonState[activeFocus]?.met ?? []).next !== null;
+				const ahead = lessonStatus(steps, introState(activeFocus, steps).met).next !== null;
 				return deckIntroCard(activeFocus, focusDef(activeFocus).label, ahead && steps.length > 1);
 			}
-			if (presentingStep !== null) {
+			// A step planned before the account's answers arrived has nothing to
+			// introduce once they show the deck is known.
+			const introOpen = lessonStatus(steps, introState(activeFocus, steps).met).next !== null;
+			if (presentingStep !== null && introOpen) {
 				return stepCard(activeFocus, focusDef(activeFocus).label, presentingStep, steps);
 			}
 			// A deck introduces each case through its own steps, with the forms
@@ -3779,9 +3806,12 @@
 			if (action === 'secondary') {
 				skipDeckIntro(activeFocus, 'card');
 			} else if (card.kind === 'step' && step !== null) {
-				// Met: questions now keep to this step until it has sunk in.
+				// Met: questions now keep to this step until it has sunk in. Answers
+				// that arrived from the account while the card was up have already
+				// made every step count as met; the card then changes nothing.
+				const met = introState(activeFocus, deckSteps(activeFocus)).met;
 				lessonState = saveIntro(activeFocus, {
-					met: [...(lessonState[activeFocus]?.met ?? []), step.id],
+					met: met.includes(step.id) ? met : [...met, step.id],
 					right: 0
 				});
 				presentingStep = null;

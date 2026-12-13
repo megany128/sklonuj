@@ -14,7 +14,8 @@ import {
 	finishedIntro,
 	saveIntro,
 	stepCard,
-	stepOf
+	stepOf,
+	stepReached
 } from './deck-lessons';
 import { deckSourceTemplates } from './deck-sources';
 import { loadDeterminerBank } from './determiners';
@@ -212,6 +213,19 @@ describe('planning the next question', () => {
 		expect(plan.present).toBeNull();
 		const doTemplate = template('do', 'gen');
 		expect(doTemplate && plan.filter?.(doTemplate)).toBe(true);
+	});
+
+	it('a sentence from a step not met yet is not ready to be asked', () => {
+		const doTemplate = template('do', 'gen');
+		const vTemplate = template('v', 'loc');
+		if (!doTemplate || !vTemplate) throw new Error('missing a direction sentence');
+		// A replay starts from nothing: even a missed "do" question waits.
+		expect(stepReached(steps, [], doTemplate)).toBe(false);
+		expect(stepReached(steps, ['do'], doTemplate)).toBe(true);
+		expect(stepReached(steps, ['do'], vTemplate)).toBe(false);
+		// With the intro over, everything may come back.
+		const every = steps.map((s) => s.id);
+		expect(stepReached(steps, every, vTemplate)).toBe(true);
 	});
 
 	it('opens the whole deck when every step has been met', () => {
