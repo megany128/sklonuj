@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import NavBar from '$lib/components/ui/NavBar.svelte';
+	import posthog from '$lib/posthog';
 
 	let user = $derived(page.data.user);
 
@@ -177,6 +178,43 @@
 					</a>
 				{/each}
 			</div>
+		</section>
+
+		<!-- Lingofable: the maker's reading app. A paid app, so the card never says "free".
+		     Its Czech story library page is not published yet, so the link lands on the
+		     home page. The utm tags tell Lingofable which placement a visitor came from. -->
+		<section class="mb-10">
+			<h2 class="mb-3 text-sm font-semibold text-emphasis">Read what you drill</h2>
+			<a
+				href="https://lingofable.com/?utm_source=sklonuj&utm_medium=referral&utm_campaign=czech-launch&utm_content=resources-card"
+				target="_blank"
+				rel="noopener"
+				onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'resources-card' })}
+				class="group block rounded-2xl border border-card-stroke bg-card-bg p-5 transition-all hover:border-emphasis/40 hover:shadow-sm"
+				data-testid="lingofable-card"
+			>
+				<div class="flex items-start justify-between gap-4">
+					<div>
+						<p
+							class="mb-2 w-fit rounded-full bg-shaded-background px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-darker-subtitle"
+						>
+							By the maker of Skloňuj
+						</p>
+						<h3 class="mb-1 text-sm font-semibold text-text-default">
+							Lingofable — Czech stories at your level
+						</h3>
+						<p class="text-xs leading-relaxed text-text-subtitle">
+							A reading app with about 990 short Czech stories, from below A1 up to C1, each with
+							audio. The endings you drill here show up in real sentences. It's a paid app: new
+							accounts get 7 days of full access, no card.
+						</p>
+					</div>
+					<ArrowRight
+						class="mt-0.5 size-4 shrink-0 text-text-subtitle transition-transform group-hover:translate-x-0.5 group-hover:text-emphasis"
+						aria-hidden="true"
+					/>
+				</div>
+			</a>
 		</section>
 
 		<!-- External resources -->
