@@ -117,7 +117,6 @@
 	import { focusDef, focusFromSlug, focusUnlocked, templatesForFocus } from '$lib/engine/focus';
 	import {
 		demonstrativeLemmas,
-		determinerSentenceTemplates,
 		pickDeterminerQuestion,
 		reviewDeterminerQuestion
 	} from '$lib/engine/determiners';
@@ -130,6 +129,22 @@
 		recordDeckAnswer
 	} from '$lib/engine/deck-progress';
 	import { deckCells } from '$lib/engine/decks';
+	import { deckSourceTemplates } from '$lib/engine/deck-sources';
+	import {
+		availableSteps,
+		lessonStatus,
+		STEP_TARGET,
+		finishedIntro,
+		loadLessonState,
+		planLesson,
+		saveIntro,
+		stepCard,
+		stepReached,
+		type DeckIntroState,
+		type LessonState,
+		type LessonStep
+	} from '$lib/engine/deck-lessons';
+	import { pickPronounDeckQuestion } from '$lib/engine/pronoun-deck';
 	import { loadDeckReturnChapter, saveDeckReturnChapter } from '$lib/engine/deck-return';
 	import { declensionNoteForSlot } from '$lib/utils/declension-note-slot';
 	import { paradigmRuleApplies } from '$lib/utils/paradigm-endings';
@@ -1780,6 +1795,15 @@
 	let struggleMisses: Record<string, Miss[]> = {};
 	let strugglesShown: string[] = [];
 	let pendingStruggle: LearningCardModel | null = null;
+
+	// --- Deck intros (`engine/deck-lessons.ts`): a deck's steps met one at a
+	// time, each with its own card. Where each intro has got to is kept per
+	// device.
+	let lessonState = $state<LessonState>(loadLessonState());
+	// What the intro asks of the question being built: the step whose card
+	// comes before it, and the sentences it may be drawn from.
+	let presentingStep: LessonStep | null = null;
+	let lessonFilter: ((template: SentenceTemplate) => boolean) | null = null;
 	/**
 	 * "Practise 5" from a rundown: the next answers keep to that case and
 	 * number, then the learner's own case pick comes back.
@@ -1819,9 +1843,139 @@
 
 	/** The case and number cells the deck asks at the learner's level. */
 	function activeDeckCells(deck: FocusTopic): string[] {
-		const source =
-			focusDef(deck).source !== undefined ? determinerSentenceTemplates() : loadTemplates();
-		return deckCells(focusDef(deck), source, currentLevel);
+		return deckCells(focusDef(deck), deckSourceTemplates(focusDef(deck)), currentLevel);
+	}
+
+	/** The deck's sentences the level can be asked, whatever case or number is picked. */
+	function deckLevelTemplates(deck: FocusTopic, level: Difficulty): SentenceTemplate[] {
+		const config = curriculum[level];
+		return templatesForFocus(deckSourceTemplates(focusDef(deck)), deck).filter(
+			(t) =>
+				config.unlocked_cases.includes(t.requiredCase) &&
+				config.unlocked_difficulty.includes(t.difficulty)
+		);
+	}
+
+	/** The steps of the deck's intro that the level has sentences for. */
+	function deckSteps(deck: FocusTopic, level: Difficulty = get(progress).level): LessonStep[] {
+		return availableSteps(deck, deckLevelTemplates(deck, level));
+	}
+
+	/**
+	 * Where a deck's intro has got to. A deck never opened on this device
+	 * starts from nothing, unless it has answers already (from before intros
+	 * existed, or from another device): then there is nothing to introduce.
+	 *
+	 * Nothing is saved until the learner does something in the deck (meets a
+	 * step, answers, skips, replays). An account's answers can arrive after
+	 * the deck has opened, and an empty intro saved before them would hold a
+	 * returning learner to the first step.
+	 */
+	function introState(deck: FocusTopic, steps: readonly LessonStep[]): DeckIntroState {
+		const saved = lessonState[deck];
+		if (saved !== undefined) return saved;
+		return (loadDeckProgress()[deck]?.attempts ?? 0) > 0
+			? finishedIntro(steps)
+			: { met: [], right: 0 };
+	}
+
+	/**
+	 * Fix the intro's state before the deck's first answer on this device is
+	 * counted: after it the deck has answers, and would read as finished.
+	 */
+	function pinIntro(deck: FocusTopic): void {
+		if (lessonState[deck] !== undefined) return;
+		lessonState = saveIntro(deck, introState(deck, deckSteps(deck)));
+	}
+
+	/** Whether the deck's intro has reached the sentence's step; true once it is over. */
+	function stepMet(deck: FocusTopic, template: SentenceTemplate): boolean {
+		const steps = deckSteps(deck);
+		return stepReached(steps, introState(deck, steps).met, template);
+	}
+
+	// How far the active deck's intro has got, for the banner.
+	let activeLesson = $derived.by(() => {
+		if (activeFocus === null) return null;
+		const steps = deckSteps(activeFocus, currentLevel);
+		if (steps.length === 0) return null;
+		// Read the store so answers synced from another device count.
+		const answered = ($savedDeckProgress[activeFocus]?.attempts ?? 0) > 0;
+		const saved = lessonState[activeFocus];
+		const introduced = saved?.met ?? (answered ? steps.map((s) => s.id) : []);
+		return lessonStatus(steps, introduced);
+	});
+
+	/**
+	 * Decide what the deck's intro wants of the next question: a new step to
+	 * introduce, the steps to keep to, or (intro over, or out of the way of a
+	 * "Practise 5" run and the welcome tour) nothing.
+	 */
+	function planDeckLesson(): void {
+		presentingStep = null;
+		lessonFilter = null;
+		if (activeFocus === null || practise !== null || practicingMistakes || showOnboarding) return;
+		const deck = activeFocus;
+		const steps = deckSteps(deck);
+		if (steps.length === 0) return;
+		const intro = introState(deck, steps);
+		// Under the learner's own case pick and number setting.
+		const cases = selectedCase === 'all' ? effectiveEnabledCases : [selectedCase];
+		const numbers = allowedNumbers();
+		const usable = deckLevelTemplates(deck, get(progress).level).filter(
+			(t) => cases.includes(t.requiredCase) && numbers.includes(t.number)
+		);
+		const plan = planLesson({
+			steps,
+			introduced: intro.met,
+			rightOnNewest: intro.right,
+			askable: (step) => usable.some(step.matches)
+		});
+		presentingStep = plan.present;
+		lessonFilter = plan.filter;
+	}
+
+	/** A right answer on the newest step brings the next one closer. */
+	function countLessonAnswer(deck: FocusTopic, template: SentenceTemplate, correct: boolean): void {
+		const intro = lessonState[deck];
+		if (!correct || intro === undefined || intro.right >= STEP_TARGET) return;
+		const status = lessonStatus(deckSteps(deck), intro.met);
+		if (status.next === null || status.newest === null || !status.newest.matches(template)) return;
+		lessonState = saveIntro(deck, { ...intro, right: intro.right + 1 });
+	}
+
+	/** Open the whole deck now: every step counts as met. */
+	function skipDeckIntro(deck: FocusTopic, from: 'card' | 'banner'): void {
+		const steps = deckSteps(deck);
+		const status = lessonStatus(steps, introState(deck, steps).met);
+		markCardSeen(`deck:${deck}`);
+		// Nothing left to skip: the card's second button only closed it.
+		if (status.next === null) return;
+		posthog.capture('deck_intro_skipped', {
+			deck,
+			slug: focusDef(deck).slug,
+			from,
+			met: status.met,
+			steps: status.total,
+			level: currentLevel
+		});
+		lessonState = saveIntro(deck, finishedIntro(steps));
+		presentingStep = null;
+		lessonFilter = null;
+	}
+
+	/** Start the deck's intro again from its first step. */
+	function replayDeckIntro(deck: FocusTopic): void {
+		posthog.capture('deck_intro_replayed', {
+			deck,
+			slug: focusDef(deck).slug,
+			level: currentLevel
+		});
+		lessonState = saveIntro(deck, { met: [], right: 0 });
+		// The steps are the point of a replay, so nothing else holds them back.
+		if (practise !== null) endPractise();
+		selectedCase = 'all';
+		generateNextQuestion();
 	}
 
 	// How far the active deck is towards complete; follows the saved progress
@@ -1841,6 +1995,7 @@
 		correct: boolean,
 		slot: { case: Case; number: Number_; hinted: boolean }
 	): void {
+		pinIntro(deck);
 		const saved = loadDeckProgress()[deck];
 		const before = saved?.attempts ?? 0;
 		const cells = activeDeckCells(deck);
@@ -1916,10 +2071,8 @@
 		numberMode: 'sg' | 'pl' | 'both' = effectiveNumberMode
 	): Case[] {
 		const difficulties = curriculum[get(progress).level].unlocked_difficulty;
-		const source =
-			focusDef(deck).source !== undefined ? determinerSentenceTemplates() : loadTemplates();
 		const both = numberMode === 'both' || focusDef(deck).bothNumbers === true;
-		const templates = templatesForFocus(source, deck).filter(
+		const templates = templatesForFocus(deckSourceTemplates(focusDef(deck)), deck).filter(
 			(t) => difficulties.includes(t.difficulty) && (both || t.number === numberMode)
 		);
 		return effectiveEnabledCases.filter((c) => templates.some((t) => t.requiredCase === c));
@@ -1969,9 +2122,13 @@
 		else generateNextQuestion();
 	});
 
-	/** Sentence templates for noun drills, narrowed to the focus topic if one is on. */
+	/**
+	 * Sentence templates for noun drills, narrowed to the focus topic if one is
+	 * on, and within it to the steps its intro has reached.
+	 */
 	function nounTemplates(): SentenceTemplate[] {
-		return templatesForFocus(loadTemplates(), activeFocus);
+		const templates = templatesForFocus(loadTemplates(), activeFocus);
+		return lessonFilter === null ? templates : templates.filter(lessonFilter);
 	}
 
 	// Derived: which content types can actually be generated, mirroring the
@@ -2218,6 +2375,8 @@
 		} catch {
 			// ignore
 		}
+		// A deck opened under the tour starts its intro now, not a question late.
+		if (activeFocus !== null && !submitted) generateNextQuestion();
 	}
 
 	// Keep sidebar word in sync with the current question. Reacts only to question
@@ -3479,6 +3638,9 @@
 	function retryEligible(q: DrillQuestion): boolean {
 		if (!effectiveEnabledCases.includes(q.case)) return false;
 		if (activeFocus !== null && q.template.topics?.includes(activeFocus) !== true) return false;
+		// A miss from a step the intro has not reached (after a replay, say)
+		// waits for that step's card.
+		if (activeFocus !== null && !stepMet(activeFocus, q.template)) return false;
 		if (activeFocus === 'demonstratives' && deckWord !== null && q.adjective?.lemma !== deckWord) {
 			return false;
 		}
@@ -3543,12 +3705,26 @@
 		}
 		holdPromptAudio = true;
 		heldPrompt = null;
+		planDeckLesson();
 		try {
 			generateNextQuestionInner();
 		} catch (err) {
 			console.error('generateNextQuestion error, attempting fallback:', err);
 			question = null;
 			multiStepQuestion = null;
+		}
+		// A step whose sentences have no word to go with (or that a re-ask's
+		// filters shut out) must not empty the deck: ask from all of it.
+		if (!question && !multiStepQuestion && lessonFilter !== null) {
+			presentingStep = null;
+			lessonFilter = null;
+			try {
+				generateNextQuestionInner();
+			} catch (err) {
+				console.error('generateNextQuestion error, attempting fallback:', err);
+				question = null;
+				multiStepQuestion = null;
+			}
 		}
 
 		// If question generation failed (null question and no multi-step), try a
@@ -3697,12 +3873,26 @@
 		const seen = loadSeenCards();
 		// Intros are for what the learner hasn't practised: answers already
 		// given in the deck or the case (singular or plural) mean they know it.
-		if (
-			activeFocus !== null &&
-			!seen.has(`deck:${activeFocus}`) &&
-			(loadDeckProgress()[activeFocus]?.attempts ?? 0) === 0
-		) {
-			return deckIntroCard(activeFocus, focusDef(activeFocus).label);
+		if (activeFocus !== null) {
+			const steps = deckSteps(activeFocus);
+			if (
+				!seen.has(`deck:${activeFocus}`) &&
+				(loadDeckProgress()[activeFocus]?.attempts ?? 0) === 0
+			) {
+				// With its intro already over (skipped, or replayed and done) the
+				// card has nothing to offer to skip.
+				const ahead = lessonStatus(steps, introState(activeFocus, steps).met).next !== null;
+				return deckIntroCard(activeFocus, focusDef(activeFocus).label, ahead && steps.length > 1);
+			}
+			// A step planned before the account's answers arrived has nothing to
+			// introduce once they show the deck is known.
+			const introOpen = lessonStatus(steps, introState(activeFocus, steps).met).next !== null;
+			if (presentingStep !== null && introOpen) {
+				return stepCard(activeFocus, focusDef(activeFocus).label, presentingStep, steps);
+			}
+			// A deck introduces each case through its own steps, with the forms
+			// that matter there; the general case card would only repeat it.
+			if (steps.length > 0) return null;
 		}
 		const c = question?.case ?? multiStepQuestion?.case;
 		if (c === undefined || seen.has(`case:${c}`)) return null;
@@ -3721,6 +3911,22 @@
 			action
 		});
 		if (card.kind !== 'struggle') markCardSeen(card.key);
+		if ((card.kind === 'deck' || card.kind === 'step') && activeFocus !== null) {
+			const step = presentingStep;
+			if (action === 'secondary') {
+				skipDeckIntro(activeFocus, 'card');
+			} else if (card.kind === 'step' && step !== null) {
+				// Met: questions now keep to this step until it has sunk in. Answers
+				// that arrived from the account while the card was up have already
+				// made every step count as met; the card then changes nothing.
+				const met = introState(activeFocus, deckSteps(activeFocus)).met;
+				lessonState = saveIntro(activeFocus, {
+					met: met.includes(step.id) ? met : [...met, step.id],
+					right: 0
+				});
+				presentingStep = null;
+			}
+		}
 		if (card.kind === 'struggle' && action === 'primary' && card.case) {
 			// struggle:<kind>:<case>:<number>[:<gender or paradigm>]
 			const [, kind, , number, detail] = card.key.split(':');
@@ -3868,7 +4074,12 @@
 		if (retryQueue.some((item) => item.context !== context)) {
 			retryQueue = retryQueue.filter((item) => item.context === context);
 		}
-		const due = practicingMistakes ? null : takeDueRetry(retryQueue, sessionCount, retryEligible);
+		// A step being introduced is followed by one of its own sentences; a
+		// re-ask waits a question.
+		const due =
+			practicingMistakes || presentingStep !== null
+				? null
+				: takeDueRetry(retryQueue, sessionCount, retryEligible);
 		if (due) {
 			retryQueue = due.rest;
 			currentRetry = { ...due.item, attempts: due.item.attempts + 1 };
@@ -3889,6 +4100,34 @@
 		// sentences, with the blank on the determiner; nothing else is asked
 		// while it is on.
 		const deckSource = activeFocus !== null ? focusDef(activeFocus).source : undefined;
+		// The pronouns deck asks its sentences with the blank on the pronoun.
+		if (deckSource === 'pronouns') {
+			const prog = get(progress);
+			const levelConfig = curriculum[prog.level];
+			const deckCases = selectedCase === 'all' ? effectiveEnabledCases : [selectedCase];
+			const pronounQ = pickPronounDeckQuestion({
+				cases: deckCases.filter((c) => levelConfig.unlocked_cases.includes(c)),
+				numbers: allowedNumbers(),
+				difficulties: levelConfig.unlocked_difficulty,
+				templateFilter: lessonFilter ?? undefined,
+				progress: prog,
+				recentTemplateIds
+			});
+			if (pronounQ) {
+				question = pronounQ;
+				multiStepQuestion = null;
+				lastResult = null;
+				paradigmNotes = pronounQ.pronoun?.notes ?? null;
+				submitted = false;
+				pushRecent(recentTemplateIds, pronounQ.template.id, RECENT_TEMPLATE_LIMIT);
+				if (advanceTimer !== null) {
+					clearTimeout(advanceTimer);
+					advanceTimer = null;
+				}
+				autoPlayPrompt(pronounQ);
+			}
+			return;
+		}
 		if (deckSource !== undefined) {
 			const prog = get(progress);
 			const levelConfig = curriculum[prog.level];
@@ -3897,6 +4136,7 @@
 				set: deckSource,
 				lemma: deckSource === 'demonstratives' ? (deckWord ?? undefined) : undefined,
 				nounFilter: practise?.gender != null ? practiseNounFits : undefined,
+				templateFilter: lessonFilter ?? undefined,
 				cases: deckCases.filter((c) => levelConfig.unlocked_cases.includes(c)),
 				numbers: allowedNumbers(),
 				difficulties: levelConfig.unlocked_difficulty,
@@ -4550,6 +4790,7 @@
 				number: result.question.number,
 				hinted: result.hinted === true
 			});
+			countLessonAnswer(activeFocus, result.question.template, result.correct);
 		}
 		if (result.correct) {
 			sessionCorrect++;
@@ -5001,6 +5242,7 @@
 				number: result.question.number,
 				hinted: false
 			});
+			countLessonAnswer(activeFocus, result.question.template, deckCorrect);
 		}
 
 		if (allCorrect) {
@@ -5450,6 +5692,39 @@
 							</button>
 						{/each}
 					</div>
+				{/if}
+				{#if activeLesson !== null}
+					{@const lessonDeck = activeFocus}
+					<p class="flex items-center gap-1.5 text-xs text-text-subtitle" data-testid="deck-intro">
+						{#if activeLesson.next !== null}
+							<!-- The step on screen: the one a card is introducing, else the newest met. -->
+							{@const onCard = learningCard?.kind === 'step' || activeLesson.met === 0}
+							<span
+								>Intro: step {Math.min(activeLesson.total, activeLesson.met + (onCard ? 1 : 0))} of {activeLesson.total}</span
+							>
+							<button
+								type="button"
+								onclick={() => {
+									skipDeckIntro(lessonDeck, 'banner');
+									if (learningCard?.kind === 'deck' || learningCard?.kind === 'step') {
+										learningCard = null;
+										showNextLearningCard();
+									}
+								}}
+								class="font-semibold underline decoration-dotted underline-offset-2 transition-colors hover:text-text-default"
+							>
+								Skip intro
+							</button>
+						{:else}
+							<button
+								type="button"
+								onclick={() => replayDeckIntro(lessonDeck)}
+								class="font-semibold underline decoration-dotted underline-offset-2 transition-colors hover:text-text-default"
+							>
+								Replay intro
+							</button>
+						{/if}
+					</p>
 				{/if}
 				<div class="flex shrink-0 items-center gap-2">
 					<a
