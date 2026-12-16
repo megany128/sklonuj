@@ -122,6 +122,15 @@ Lemmas missing from the bank are reported, not silently dropped. Sheet nouns the
 
 Three-dot menu → `content_reports` table + Discord webhook. Files: `ReportMenu.svelte`, `src/routes/api/report/+server.ts`, migration 023. RLS on with **no client policies** — server-only inserts via `locals.supabase` (mirrors `contact_messages`). Don't add client-side RLS here.
 
+## Lingofable cross-promotion
+
+Lingofable is the maker's reading app. Three placements link to it: a story card that takes a question's place in the drill (`LingofableStoryCard.svelte`), a card on the Resources page, and the About page.
+
+- `engine/story-ad.ts` — pure rules for the drill card: after 12 answers in a session, straight after a correct one, at most once a day and three times in all per device, never during onboarding, an assignment, review-mistakes mode or a re-ask. Following the link or "Don't show this again" hides it for good. `?storyad` (optionally `=1`, `=2`) is a debugging switch that keeps the card on screen and records nothing.
+- `src/lib/lingofable/stories.ts` — three story openings per level with hand-written word meanings and `likelyNew` marks. The Czech text is checked by a spec against `scripts/lingofable/story-excerpts.json`, Lingofable's own export. This material is Lingofable's, not under the repo's licences (see `DATA_SOURCES.md`).
+- `src/lib/lingofable/links.ts` — every link to Lingofable is built here: straight to `app.lingofable.com` (the marketing site does not count visits), fixed `utm_source`/`utm_medium`/`utm_campaign`, one `utm_content` per placement, and never `rel="noreferrer"`. A spec fails if a page writes such a link by hand.
+- Copy rules from the owner: say it is by the maker of Skloňuj; never "free", "AI-generated", a price or the trial; on-site only, no email.
+
 ## Figma MCP integration
 
 Every Figma-driven change:

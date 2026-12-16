@@ -29,6 +29,22 @@ vi.mock('$app/paths', () => ({
 	resolve: (path: string) => path
 }));
 
+// The banner runs out on its `until` day. These tests are about showing and
+// dismissing it, so the page always asks on that last day, whatever today is.
+vi.mock('$lib/engine/announcements', async (importOriginal) => {
+	const real = await importOriginal<typeof import('$lib/engine/announcements')>();
+	return {
+		...real,
+		activeAnnouncement: () =>
+			real.ANNOUNCEMENT === null
+				? null
+				: real.activeAnnouncement(
+						real.ANNOUNCEMENT,
+						new Date(`${real.ANNOUNCEMENT.until}T12:00:00`)
+					)
+	};
+});
+
 const { default: Page } = await import('./+page.svelte');
 const { render, cleanup } = await import('vitest-browser-svelte');
 const { page: appPage } = await import('$app/state');

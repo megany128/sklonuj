@@ -4,6 +4,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import NavBar from '$lib/components/ui/NavBar.svelte';
+	import posthog from '$lib/posthog';
+	import { lingofableUrl } from '$lib/lingofable/links';
 
 	let user = $derived(page.data.user);
 
@@ -177,6 +179,45 @@
 					</a>
 				{/each}
 			</div>
+		</section>
+
+		<!-- Lingofable: the maker's reading app. The card says nothing about price or
+		     the trial, and never "free" (there is no free tier). The link's rules are in
+		     $lib/lingofable/links. -->
+		<section class="mb-10">
+			<h2 class="mb-3 text-sm font-semibold text-emphasis">Read what you drill</h2>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -- an external link, built by lingofableUrl -->
+			<a
+				href={lingofableUrl('/czech-stories', 'resources-card')}
+				target="_blank"
+				rel="noopener"
+				onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'resources-card' })}
+				class="group block rounded-2xl border border-card-stroke bg-card-bg p-5 transition-all hover:border-emphasis/40 hover:shadow-sm"
+				data-testid="lingofable-card"
+			>
+				<div class="flex items-start justify-between gap-4">
+					<div>
+						<p
+							class="mb-2 w-fit rounded-full bg-shaded-background px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-darker-subtitle"
+						>
+							By the maker of Skloňuj
+						</p>
+						<h3 class="mb-1 text-sm font-semibold text-text-default">
+							Lingofable — Czech stories at your level
+						</h3>
+						<p class="text-xs leading-relaxed text-text-subtitle">
+							My other app, for reading. It has about 990 short Czech stories with audio, from below
+							A1 up to C1. Drills teach you the endings; reading a lot is how you stop having to
+							think about them. Available on iOS and web.
+						</p>
+					</div>
+					<ArrowRight
+						class="mt-0.5 size-4 shrink-0 text-text-subtitle transition-transform group-hover:translate-x-0.5 group-hover:text-emphasis"
+						aria-hidden="true"
+					/>
+				</div>
+			</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		</section>
 
 		<!-- External resources -->
