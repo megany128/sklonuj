@@ -3579,6 +3579,20 @@
 	function showNextLearningCard(): void {
 		const afterCorrectAnswer = storyAdChance;
 		storyAdChance = false;
+		// A story card still up belongs to the question it was covering: the
+		// learner changed the level or the mode without closing it, so it goes
+		// rather than sit over the new question (and swallow its spoken prompt).
+		if (storyAd !== null) {
+			if (storyAdDebug === null) {
+				posthog.capture('lingofable_ad_dismissed', {
+					...drillAnalyticsProps(),
+					placement: 'drill-card',
+					story: storyAd.id,
+					action: 'moved-on'
+				});
+			}
+			storyAd = null;
+		}
 		learningCard = pickLearningCard();
 		if (learningCard !== null) {
 			posthog.capture('learning_card_shown', {
