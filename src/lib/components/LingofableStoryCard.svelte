@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+	import leafRead from '$lib/lingofable/leaf-read.webp';
 	import { lingofableBrowseUrl } from '$lib/lingofable/links';
 	import { bareWord, type LingofableStory, type StoryWord } from '$lib/lingofable/stories';
 
@@ -77,19 +78,31 @@
 		>
 	</div>
 
-	<h2
-		id="lingofable-card-title"
-		class="lf-serif lf-ink mt-4 text-2xl font-semibold leading-tight sm:text-[28px]"
-	>
-		Learn Czech through stories
-	</h2>
-	<p class="lf-soft mt-2 max-w-[58ch] text-sm leading-relaxed sm:text-base">
-		I also created an app called <strong class="lf-ink font-semibold">Lingofable</strong> where you
-		learn through reading
-		<strong class="lf-ink font-semibold">interesting stories at your level</strong>. As you read
-		everything from r/AmITheJerk-style posts to dystopian sci-fi, you'll automatically
-		<strong class="lf-ink font-semibold">pick up new Czech words</strong>.
-	</p>
+	<!-- Headline and pitch, with Lingofable's reading leaf beside them: next to the
+	     headline on a phone, beside the whole block from `sm` up. -->
+	<div class="mt-4 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:gap-x-6">
+		<h2
+			id="lingofable-card-title"
+			class="lf-serif lf-ink self-center text-2xl font-semibold leading-tight sm:self-auto sm:text-[28px]"
+		>
+			Learn Czech through stories
+		</h2>
+		<img
+			src={leafRead}
+			alt=""
+			width="189"
+			height="264"
+			class="h-[72px] w-auto self-end sm:row-span-2 sm:mr-4 sm:h-[116px] sm:self-center"
+			draggable="false"
+		/>
+		<p class="lf-soft col-span-2 mt-2 text-sm leading-relaxed sm:col-span-1 sm:text-base">
+			I also created an app called <strong class="lf-ink font-semibold">Lingofable</strong> where
+			you learn through reading
+			<strong class="lf-ink font-semibold">interesting stories at your level</strong>. As you read
+			everything from r/AmITheJerk-style posts to dystopian sci-fi, you'll automatically
+			<strong class="lf-ink font-semibold">pick up new Czech words</strong>.
+		</p>
+	</div>
 
 	<div class="lf-panel mt-4 overflow-hidden rounded-2xl">
 		<div class="p-4 sm:p-5">
@@ -121,12 +134,14 @@
 		</p>
 	</div>
 
-	<div class="mt-5 flex gap-2">
+	<!-- Side by side when both labels fit on one line; stacked, full width, when they
+	     do not (a very narrow phone, or larger text). -->
+	<div class="mt-5 flex flex-wrap gap-2">
 		<button
 			type="button"
 			use:focusOnMount
 			onclick={onKeep}
-			class="lf-btn flex-1 px-4 py-3 text-sm font-semibold"
+			class="lf-btn flex-1 px-3 py-3 text-sm font-semibold whitespace-nowrap sm:px-4"
 			data-testid="lingofable-keep"
 		>
 			Keep practising
@@ -137,11 +152,11 @@
 			target="_blank"
 			rel="noopener"
 			onclick={onOpen}
-			class="lf-btn lf-btn-primary flex flex-[1.2] items-center justify-center gap-1.5 px-4 py-3 text-sm font-semibold"
+			class="lf-btn lf-btn-primary flex flex-[1.2] items-center justify-center gap-1.5 px-3 py-3 text-sm font-semibold whitespace-nowrap sm:px-4"
 			data-testid="lingofable-open"
 		>
 			Browse {story.level} stories
-			<ArrowUpRight class="size-4" aria-hidden="true" />
+			<ArrowUpRight class="size-4 max-[379px]:hidden" aria-hidden="true" />
 		</a>
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
 	</div>

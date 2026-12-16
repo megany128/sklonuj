@@ -46,4 +46,4 @@ The repository is dual-licensed:
 
 **Wiktionary translations** are CC BY-SA 3.0. CC BY-SA does not permit adding a NonCommercial restriction to adaptations, so the English gloss (`translation` field) in each entry is not relicensed: it remains available under CC BY-SA 3.0, with attribution to Wiktionary/kaikki.org. Only the MorfFlex-derived declension data carries the NC term.
 
-**Lingofable material** (`src/lib/lingofable/**`, `scripts/lingofable/**`) is not covered by either licence. The story openings, titles and translations there belong to Lingofable, the reading app by the maker of Skloňuj, and are used here with permission to promote it. They may not be reused.
+**Lingofable material** (`src/lib/lingofable/**`, `scripts/lingofable/**`) is not covered by either licence. The story openings, titles, translations and the leaf mascot artwork there belong to Lingofable, the reading app by the maker of Skloňuj, and are used here with permission to promote it. They may not be reused.
