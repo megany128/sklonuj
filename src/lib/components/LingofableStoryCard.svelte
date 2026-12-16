@@ -134,7 +134,9 @@
 		</p>
 	</div>
 
-	<div class="mt-5 flex gap-2">
+	<!-- Side by side when both labels fit on one line; stacked, full width, when they
+	     do not (a very narrow phone, or larger text). -->
+	<div class="mt-5 flex flex-wrap gap-2">
 		<button
 			type="button"
 			use:focusOnMount
