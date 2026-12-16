@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import NavBar from '$lib/components/ui/NavBar.svelte';
 	import posthog from '$lib/posthog';
+	import { lingofableUrl } from '$lib/lingofable/links';
 
 	let user = $derived(page.data.user);
 
@@ -180,13 +181,14 @@
 			</div>
 		</section>
 
-		<!-- Lingofable: the maker's reading app. A paid app, so the card never says "free".
-		     Its Czech story library page is not published yet, so the link lands on the
-		     home page. The utm tags tell Lingofable which placement a visitor came from. -->
+		<!-- Lingofable: the maker's reading app. The card says nothing about price or
+		     the trial, and never "free" (there is no free tier). The link's rules are in
+		     $lib/lingofable/links. -->
 		<section class="mb-10">
 			<h2 class="mb-3 text-sm font-semibold text-emphasis">Read what you drill</h2>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -- an external link, built by lingofableUrl -->
 			<a
-				href="https://lingofable.com/?utm_source=sklonuj&utm_medium=referral&utm_campaign=czech-launch&utm_content=resources-card"
+				href={lingofableUrl('/czech-stories', 'resources-card')}
 				target="_blank"
 				rel="noopener"
 				onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'resources-card' })}
@@ -204,9 +206,9 @@
 							Lingofable — Czech stories at your level
 						</h3>
 						<p class="text-xs leading-relaxed text-text-subtitle">
-							A reading app with about 990 short Czech stories, from below A1 up to C1, each with
-							audio. The endings you drill here show up in real sentences. It's a paid app: new
-							accounts get 7 days of full access, no card.
+							My other app, for reading. It has about 990 short Czech stories with audio, from below
+							A1 up to C1. Drills teach you the endings; reading a lot is how you stop having to
+							think about them. Available on iOS and web.
 						</p>
 					</div>
 					<ArrowRight
@@ -215,6 +217,7 @@
 					/>
 				</div>
 			</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		</section>
 
 		<!-- External resources -->

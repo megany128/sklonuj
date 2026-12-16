@@ -192,6 +192,16 @@
 	import DrillCard from '$lib/components/DrillCard.svelte';
 	import MultiStepCard from '$lib/components/MultiStepCard.svelte';
 	import LearningCard from '$lib/components/LearningCard.svelte';
+	import LingofableStoryCard from '$lib/components/LingofableStoryCard.svelte';
+	import { storyForShowing, type LingofableStory } from '$lib/lingofable/stories';
+	import {
+		hideStoryAd,
+		loadStoryAdRecord,
+		localDay,
+		recordStoryAdShown,
+		shouldShowStoryAd,
+		storyAdDebugShowing
+	} from '$lib/engine/story-ad';
 	import {
 		caseIntroCard,
 		deckIntroCard,
@@ -1348,6 +1358,8 @@
 	// handles their side effects — level bumps, chapter-mode reset, storage).
 	const initialUrlParams = page.url.searchParams;
 	const initialSelectCase = initialUrlParams.get('selectCase');
+	// `?storyad`: keep the Lingofable story card on screen, for looking at it.
+	const storyAdDebug = storyAdDebugShowing(initialUrlParams.get('storyad'));
 	const initialCases: Case[] = (initialUrlParams.get('cases') ?? '').split(',').filter(isCaseValue);
 	const initialSelectParadigm = initialUrlParams.get('selectParadigm');
 
@@ -1753,6 +1765,13 @@
 	// rundown after repeated misses of one kind (`engine/learning-cards.ts`).
 	// A card takes the question's place until it is dismissed.
 	let learningCard = $state<LearningCardModel | null>(null);
+	// The Lingofable story card (`engine/story-ad.ts`) uses the same slot, when
+	// no learning card wants it.
+	let storyAd = $state<LingofableStory | null>(null);
+	// Set as the learner moves on from an answer they got right: the only
+	// moment the story card may come up. Any other new question clears it.
+	let storyAdChance = false;
+	let storyAdEngaged = false;
 	// The question's spoken prompt waits while a card is up.
 	let holdPromptAudio = false;
 	let heldPrompt: DrillQuestion | null = null;
@@ -3558,6 +3577,8 @@
 
 	/** Show the next card due, if any (logging it); else play the held prompt. */
 	function showNextLearningCard(): void {
+		const afterCorrectAnswer = storyAdChance;
+		storyAdChance = false;
 		learningCard = pickLearningCard();
 		if (learningCard !== null) {
 			posthog.capture('learning_card_shown', {
@@ -3565,10 +3586,85 @@
 				kind: learningCard.kind,
 				key: learningCard.key
 			});
+		} else if (showStoryAd(afterCorrectAnswer)) {
+			// The prompt stays held until the story card is closed.
 		} else if (heldPrompt !== null) {
 			autoPlayPrompt(heldPrompt);
 			heldPrompt = null;
 		}
+	}
+
+	/**
+	 * Put the Lingofable story card in the next question's place if this is a
+	 * moment for it (`shouldShowStoryAd`): free practice only, never over the
+	 * welcome tour, mistake review, an assignment, a "Practise 5" run or a re-ask.
+	 */
+	function showStoryAd(afterCorrectAnswer: boolean): boolean {
+		if (storyAdDebug !== null) {
+			storyAd = storyForShowing(currentLevel, storyAdDebug);
+			storyAdEngaged = true;
+			return true;
+		}
+		const today = localDay(new Date());
+		const record = loadStoryAdRecord();
+		const busy =
+			showOnboarding ||
+			practicingMistakes ||
+			assignmentId !== null ||
+			assignmentInfo !== null ||
+			practise !== null ||
+			currentRetry !== null ||
+			(question === null && multiStepQuestion === null);
+		if (
+			!shouldShowStoryAd(record, { sessionAnswers: sessionCount, afterCorrectAnswer, busy, today })
+		) {
+			return false;
+		}
+		const story = storyForShowing(currentLevel, record.shows);
+		storyAd = story;
+		storyAdEngaged = false;
+		recordStoryAdShown(today);
+		posthog.capture('lingofable_ad_shown', {
+			...drillAnalyticsProps(),
+			placement: 'drill-card',
+			story: story.id,
+			showing: record.shows + 1
+		});
+		return true;
+	}
+
+	/**
+	 * Close the story card. Following its link or "Don't show this again" hides
+	 * it on this device for good; "Keep practising" lets it come back another day.
+	 */
+	function closeStoryAd(action: 'keep' | 'open' | 'never'): void {
+		const story = storyAd;
+		if (story === null) return;
+		storyAd = null;
+		if (storyAdDebug === null) {
+			if (action !== 'keep') hideStoryAd();
+			posthog.capture(action === 'open' ? 'lingofable_ad_clicked' : 'lingofable_ad_dismissed', {
+				...drillAnalyticsProps(),
+				placement: 'drill-card',
+				story: story.id,
+				...(action === 'open' ? {} : { action })
+			});
+		}
+		const prompt = heldPrompt;
+		heldPrompt = null;
+		// Lingofable opens in a new tab: no prompt read out behind it.
+		if (prompt !== null && action !== 'open') autoPlayPrompt(prompt);
+	}
+
+	/** The first tap on a word in the story card, once per showing. */
+	function logStoryAdEngaged(): void {
+		if (storyAdEngaged || storyAd === null) return;
+		storyAdEngaged = true;
+		posthog.capture('lingofable_ad_engaged', {
+			...drillAnalyticsProps(),
+			placement: 'drill-card',
+			story: storyAd.id
+		});
 	}
 
 	/**
@@ -4695,6 +4791,7 @@
 				clearTimeout(advanceTimer);
 				advanceTimer = null;
 			}
+			storyAdChance = lastResult?.correct === true;
 			// If the last result was a re-served mistake that was answered correctly, remove it
 			if (lastResult && lastResult.correct) {
 				const idx = mistakes.findIndex(
@@ -4981,6 +5078,7 @@
 
 		checkAchievementBadges(allCorrect);
 
+		storyAdChance = allCorrect;
 		generateNextQuestion();
 	}
 
@@ -5146,7 +5244,7 @@
 	function autoPlayPrompt(q: DrillQuestion): void {
 		if (!ttsAvailable || !autoplayAudio || !hasInteracted) return;
 		// Played once the card in front of the question is dismissed.
-		if (holdPromptAudio || learningCard !== null) {
+		if (holdPromptAudio || learningCard !== null || storyAd !== null) {
 			heldPrompt = q;
 			return;
 		}
@@ -6080,6 +6178,14 @@
 						onSecondary={() => closeLearningCard('secondary')}
 					/>
 				{/key}
+			{:else if storyAd !== null}
+				<LingofableStoryCard
+					story={storyAd}
+					onKeep={() => closeStoryAd('keep')}
+					onOpen={() => closeStoryAd('open')}
+					onNever={() => closeStoryAd('never')}
+					onEngage={logStoryAdEngaged}
+				/>
 			{:else if multiStepQuestion !== null || (drillLoading && pinnedDrillType === 'multi_step')}
 				<MultiStepCard
 					question={multiStepQuestion}
