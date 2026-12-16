@@ -71,16 +71,13 @@
 	aria-labelledby="lingofable-card-title"
 	data-testid="lingofable-story-card"
 >
-	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-		<span class="lf-serif lf-ink text-lg font-semibold">Lingofable</span>
-		<span class="lf-pill rounded-full px-2.5 py-1 text-xs font-semibold"
-			>By the maker of Skloňuj</span
-		>
-	</div>
+	<p class="lf-pill inline-block rounded-full px-2.5 py-1 text-xs font-semibold">
+		By the maker of Skloňuj
+	</p>
 
 	<!-- Headline and pitch, with Lingofable's reading leaf beside them: next to the
 	     headline on a phone, beside the whole block from `sm` up. -->
-	<div class="mt-4 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:gap-x-6">
+	<div class="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:gap-x-6">
 		<h2
 			id="lingofable-card-title"
 			class="lf-serif lf-ink self-center text-2xl font-semibold leading-tight sm:self-auto sm:text-[28px]"
@@ -111,15 +108,7 @@
 			</p>
 			<p class="lf-serif lf-ink mt-2 text-lg leading-[1.9] sm:text-xl sm:leading-[1.9]" lang="cs">
 				{#each story.words as word, i (i)}
-					{#if i < story.words.length - 1}
-						{@render wordButton(word, i)}{SPACE}
-					{:else}
-						<!-- The last word keeps the "…" beside it, so the dots never wrap alone. -->
-						<span class="whitespace-nowrap"
-							>{@render wordButton(word, i)}<span class="lf-soft" aria-hidden="true">{SPACE}…</span
-							></span
-						>
-					{/if}
+					{#if i > 0}{SPACE}{/if}{@render wordButton(word, i)}
 				{/each}
 			</p>
 		</div>
