@@ -2661,17 +2661,6 @@
 		"semanticTags": ["address_informal"]
 	},
 	{
-		"id": "voc_neboj_255",
-		"template": "Neboj se, ___.",
-		"lemmaCategory": "family",
-		"requiredCase": "voc",
-		"number": "sg",
-		"trigger": "",
-		"why": "reassuring someone → vocative",
-		"difficulty": "A1",
-		"semanticTags": ["address_informal"]
-	},
-	{
 		"id": "gen_bojim_a1",
 		"template": "Bojím se ___.",
 		"lemmaCategory": "animals",

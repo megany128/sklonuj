@@ -488,3 +488,109 @@ describe('DrillCard after a pivo question', () => {
 		await expect.element(input).toHaveValue('');
 	});
 });
+
+// The card's window shortcuts used to take Enter and Space away from whatever
+// button had focus: a keyboard user could not pick a case option with Enter,
+// and Enter on the report or speaker button moved on to the next question.
+describe('DrillCard keyboard shortcuts and focused controls', () => {
+	beforeEach(() => cleanup());
+
+	it('Enter on a focused case option picks that case', async () => {
+		const q: DrillQuestion = {
+			...question,
+			template: { ...question.template, template: 'Vidím ___.' },
+			correctAnswer: 'acc',
+			case: 'acc',
+			drillType: 'case_identification'
+		};
+		const onSubmit = vi.fn<(answer: string, meta?: { hinted: boolean }) => void>();
+		render(DrillCard, {
+			question: q,
+			result: null,
+			onSubmit,
+			onSpeak: null,
+			selectedCases: ['nom', 'acc'],
+			soundEnabled: false
+		});
+		const option = page.getByRole('button', { name: /Accusative/ });
+		await expect.element(option).toBeInTheDocument();
+		const el = option.element();
+		if (el instanceof HTMLElement) el.focus();
+		await userEvent.keyboard('{Enter}');
+		expect(onSubmit.mock.calls).toEqual([['acc', { hinted: false }]]);
+	});
+
+	it('Enter on the report button opens the report and does not advance', async () => {
+		const onSubmit = mount();
+		await page.getByRole('textbox').fill('muzeu');
+		await userEvent.keyboard('{Enter}');
+		const report = page.getByRole('button', { name: 'Report an issue' });
+		const el = report.element();
+		if (el instanceof HTMLElement) el.focus();
+		await userEvent.keyboard('{Enter}');
+		await expect.element(page.getByRole('dialog', { name: 'Report an issue' })).toBeInTheDocument();
+		// Focus is inside the dialog now, and drill shortcuts stay off while it is open.
+		expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull();
+		await userEvent.keyboard(' ');
+		expect(onSubmit.mock.calls).toEqual([['muzeu', { hinted: false }]]);
+	});
+
+	it('Enter on the focused Next button advances once', async () => {
+		// The page grades the answer; DrillCard shows that result once submitted.
+		const onSubmit = mount({ question, userAnswer: 'muzeu', correct: true, nearMiss: false });
+		await page.getByRole('textbox').fill('muzeu');
+		await userEvent.keyboard('{Enter}');
+		const next = page.getByRole('button', { name: 'Next question' });
+		await expect.element(next).toBeInTheDocument();
+		const el = next.element();
+		if (el instanceof HTMLElement) el.focus();
+		await userEvent.keyboard('{Enter}');
+		expect(onSubmit.mock.calls).toEqual([['muzeu', { hinted: false }], ['__advance__']]);
+	});
+});
+
+describe('DrillCard focus on a new question', () => {
+	beforeEach(() => cleanup());
+
+	async function nextFrame(): Promise<void> {
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	}
+
+	const other: DrillQuestion = { ...question, correctAnswer: 'muzea', case: 'gen' };
+	const props = {
+		question,
+		result: null,
+		onSubmit: vi.fn<(answer: string, meta?: { hinted: boolean }) => void>(),
+		onSpeak: null,
+		selectedCases: [question.case],
+		soundEnabled: false
+	};
+
+	it('takes the caret back for the next question', async () => {
+		const { rerender } = render(DrillCard, props);
+		await nextFrame();
+		await rerender({ ...props, question: other });
+		await nextFrame();
+		expect(document.activeElement).toBe(page.getByRole('textbox').element());
+	});
+
+	it('leaves focus in a settings popover that asked for the new question', async () => {
+		const popover = document.createElement('div');
+		popover.setAttribute('role', 'dialog');
+		const toggle = document.createElement('button');
+		toggle.textContent = 'Plural only';
+		popover.appendChild(toggle);
+		document.body.appendChild(popover);
+		try {
+			const { rerender } = render(DrillCard, props);
+			await nextFrame();
+			toggle.focus();
+			await rerender({ ...props, question: other });
+			await nextFrame();
+			expect(document.activeElement).toBe(toggle);
+		} finally {
+			popover.remove();
+		}
+	});
+});

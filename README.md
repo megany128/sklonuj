@@ -63,6 +63,7 @@ To run type checks, linting and tests:
 
 ```sh
 pnpm check
+pnpm check:scripts   # the TypeScript under scripts/
 pnpm lint
 pnpm test
 ```
@@ -80,10 +81,11 @@ The word banks in `src/lib/data/` are generated, not edited by hand. Declensions
 ```sh
 python3 scripts/add-word.py <lemma> [<lemma> ...]                        # adds to the lemma list and metadata
 python3 scripts/build_word_bank_morphodita.py --merge --only "a,b,c"     # builds just those words into the bank
+pnpm exec prettier --write src/lib/data/word_bank.json                   # the bank is kept Prettier-formatted
 pnpm tts:generate                                                        # records audio for the new forms
 ```
 
-A wrong form is corrected in `scripts/form_overrides.json` and the word rebuilt, never patched in the JSON. Sentence frames (`sentence_templates.json` and its adjective and pronoun counterparts) are plain JSON and can be added to directly. `CLAUDE.md` has the full workflow, including proper nouns, nouns that decline like adjectives, and the _Krok za krokem_ chapter lists.
+Always pass `--merge --only`: the builder refuses to regenerate the whole bank without `--full-rebuild`, because the JSON holds hand-audited entries the source lists do not. A wrong form is corrected in `scripts/form_overrides.json` and the word rebuilt, never patched in the JSON. Sentence frames (`sentence_templates.json` and its adjective and pronoun counterparts) are plain JSON and can be added to directly. `CLAUDE.md` has the full workflow, including proper nouns, nouns that decline like adjectives, and the _Krok za krokem_ chapter lists.
 
 To rebuild the lookup dictionary:
 
@@ -93,7 +95,7 @@ python3 scripts/build-dictionary.py
 
 ## Audio
 
-Pronunciation comes from pre-generated MP3s (edge-tts, `cs-CZ-AntoninNeural`) served from Cloudflare R2, with the Web Speech API as fallback. After a bank change:
+Pronunciation comes from pre-generated MP3s (edge-tts, `cs-CZ-VlastaNeural`) served from Cloudflare R2, with the Web Speech API as fallback. After a bank change:
 
 ```sh
 pnpm tts:generate                                    # resumable; only new forms are recorded

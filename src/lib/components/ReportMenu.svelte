@@ -86,6 +86,8 @@
 	let caseName = $derived(question ? CASE_LABELS[question.case] : null);
 	let numberForm = $derived(question ? (question.number === 'pl' ? 'plural' : 'singular') : null);
 
+	let openerEl = $state<HTMLButtonElement | undefined>(undefined);
+
 	function openReportModal() {
 		resetForm();
 		modalOpen = true;
@@ -94,7 +96,17 @@
 	function closeModal() {
 		modalOpen = false;
 		resetForm();
+		// Hand focus back to the button that opened the dialog.
+		openerEl?.focus();
 	}
+
+	// Move focus into the dialog when it opens. Left on the report button,
+	// the next Enter or Space would go to the drill card behind it.
+	$effect(() => {
+		if (!modalOpen || !modalEl) return;
+		const first = modalEl.querySelector<HTMLElement>('input:checked, input, textarea');
+		(first ?? modalEl).focus();
+	});
 
 	function resetForm() {
 		category = 'wrong_answer';
@@ -226,6 +238,7 @@
 </script>
 
 <button
+	bind:this={openerEl}
 	type="button"
 	onclick={(e: MouseEvent) => {
 		e.stopPropagation();
@@ -255,7 +268,8 @@
 
 		<div
 			bind:this={modalEl}
-			class="relative z-10 w-full max-w-md"
+			tabindex="-1"
+			class="relative z-10 w-full max-w-md focus:outline-none"
 			role="dialog"
 			aria-modal="true"
 			aria-label="Report an issue"

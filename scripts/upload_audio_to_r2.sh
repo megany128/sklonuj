@@ -21,13 +21,18 @@ Uploads static/audio/cs/**/*.mp3 to r2://<bucket-name>/<prefix><key>, where
 <key> is the file path relative to static/audio/ (e.g. cs/ab/<hash>.mp3).
 
 By default only the delta is uploaded: manifest entries that were not in
-static/audio/.uploaded-index.json, a gitignored snapshot of index.json taken
-after the last successful upload of this machine. So the routine after a
-vocabulary change is just `pnpm tts:generate` then this script. With no
-snapshot yet (fresh clone) everything is uploaded, as with --all.
---since <git-ref> diffs against that commit's index.json instead.
-index.json is NOT uploaded — the SvelteKit app serves it from the Pages
-origin at /audio/index.json.
+static/audio/.uploaded-index.json (a gitignored snapshot of index.json taken
+after the last successful upload from this machine), plus any recording whose
+file was modified after that snapshot was written. The second rule catches a
+re-recorded form (`pnpm tts:generate -- --only "..."` or --force): its path is
+a hash of the text, so it does not change when the audio does. So the routine
+after a vocabulary change is just `pnpm tts:generate` then this script. With
+no snapshot yet (fresh clone) everything is uploaded, as with --all.
+--since <git-ref> diffs against that commit's index.json instead; git keeps
+no file times, so it only finds new paths; use --all after re-recording.
+Neither manifest is uploaded: the app fetches /audio/forms.json from the Pages
+origin and computes each path itself; index.json is the full text -> path
+record this script and generate_tts.py work from.
 EOF
 }
 
@@ -128,8 +133,9 @@ fi
 SNAPSHOT="static/audio/.uploaded-index.json"
 
 # NUL-separated list of files to upload: the manifest paths missing from the
-# baseline (last-upload snapshot, or --since ref's index.json), or with --all
-# (and on a machine without a snapshot) everything on disk.
+# baseline (last-upload snapshot, or --since ref's index.json) plus, against a
+# snapshot, files modified since it was written (re-recordings keep their
+# path); or with --all (and on a machine without a snapshot) everything on disk.
 list_file="$(mktemp)"
 baseline=""
 if (( ALL )); then
@@ -152,13 +158,25 @@ import json, os, subprocess, sys
 kind, _, where = os.environ["BASELINE"].partition(":")
 if kind == "git":
     raw = subprocess.check_output(["git", "show", f"{where}:static/audio/index.json"])
+    uploaded_at = None  # a commit has no file times to compare against
 else:
     raw = open(where, "rb").read()
+    # The snapshot is written right after a fully successful upload, so its
+    # mtime is when everything listed in it last reached the bucket.
+    uploaded_at = os.path.getmtime(where)
 old = json.loads(raw)["entries"]
 new = json.load(open("static/audio/index.json", encoding="utf-8"))["entries"]
+added = rerecorded = 0
 for text, rel in new.items():
+    path = f"static/audio/{rel}"
     if old.get(text) != rel:
-        sys.stdout.write(f"static/audio/{rel}\0")
+        added += 1
+    elif uploaded_at is not None and os.path.exists(path) and os.path.getmtime(path) > uploaded_at:
+        rerecorded += 1
+    else:
+        continue
+    sys.stdout.write(f"{path}\0")
+print(f"delta: {added} new path(s), {rerecorded} re-recorded since the last upload", file=sys.stderr)
 PY
 else
 	find static/audio/cs -type f -name '*.mp3' -print0 >"$list_file"
@@ -167,7 +185,7 @@ fi
 total="$(tr -cd '\0' <"$list_file" | wc -c | tr -d ' ')"
 if [[ "$total" -eq 0 ]]; then
 	if [[ -n "$baseline" ]]; then
-		echo "nothing to do: every manifest entry is already in the baseline (${baseline#*:})"
+		echo "nothing to do: every manifest entry is already in the baseline (${baseline#*:}) and no recording is newer than it"
 		rm -f "$list_file"
 		exit 0
 	fi

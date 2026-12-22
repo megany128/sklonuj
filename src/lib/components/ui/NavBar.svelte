@@ -4,7 +4,9 @@
 	import X from '@lucide/svelte/icons/x';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { streak } from '$lib/engine/streak';
+	import { displayedStreak, streak } from '$lib/engine/streak';
+	import { prepareSignOut } from '$lib/components/local-user-state';
+	import posthog from '$lib/posthog';
 	import {
 		darkMode as darkModeStore,
 		initDarkMode,
@@ -37,6 +39,21 @@
 		null
 	);
 	let effectiveUser = $derived(user ?? clientUser);
+
+	// 0 once a day has been missed: the stored count only drops at the next practice.
+	let shownStreak = $derived(displayedStreak($streak));
+
+	/**
+	 * Sign-out is a plain form POST followed by a full page load, so no auth
+	 * event reaches the layout to clear this device. Do it here, before the
+	 * POST leaves: pending answers are synced first, then the learner's local
+	 * progress, streak, mistakes and badges are forgotten, so the next person
+	 * on this browser neither sees them nor has them merged into an account.
+	 */
+	function handleSignOutSubmit(): void {
+		prepareSignOut();
+		posthog.reset();
+	}
 
 	onMount(() => {
 		initDarkMode();
@@ -273,13 +290,13 @@
 				Classes
 			</a>
 		</div>
-		{#if $streak.currentStreak > 0}
+		{#if shownStreak > 0}
 			<span
 				class="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-xs font-semibold text-orange-600 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-400"
 				title="Daily practice streak"
 			>
 				<Flame class="size-3.5" fill="currentColor" aria-hidden="true" />
-				{$streak.currentStreak}
+				{shownStreak}
 			</span>
 		{/if}
 		{#if effectiveUser}
@@ -325,7 +342,7 @@
 						>
 							Profile
 						</a>
-						<form method="POST" action={resolve('/auth/signout')}>
+						<form method="POST" action={resolve('/auth/signout')} onsubmit={handleSignOutSubmit}>
 							<button
 								type="submit"
 								class="block w-full cursor-pointer px-4 py-2 text-left text-sm text-text-subtitle transition-colors hover:bg-shaded-background hover:text-text-default focus:bg-shaded-background focus:text-text-default focus:outline-none"

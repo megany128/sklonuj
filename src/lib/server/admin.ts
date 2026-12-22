@@ -3,9 +3,11 @@
 // the user's session cookies). Returns the bare boolean — callers decide how
 // to react (redirect, 403, etc).
 import { error, redirect } from '@sveltejs/kit';
+import { resolve } from '$app/paths';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { env as publicEnv } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
+import { isRecord } from '$lib/utils/is-record';
 
 export async function isAdmin(
 	supabase: SupabaseClient,
@@ -21,12 +23,7 @@ export async function isAdmin(
 		console.error('isAdmin lookup failed:', queryError);
 		return false;
 	}
-	if (!data || typeof data !== 'object') return false;
-	// Standard parseRow narrowing pattern used elsewhere in this repo: untyped
-	// Supabase rows are widened to Record<string, unknown> for safe property
-	// reads, then the value itself is checked at runtime.
-	const row = data as Record<string, unknown>;
-	return row.is_admin === true;
+	return isRecord(data) && data.is_admin === true;
 }
 
 /**
@@ -40,7 +37,7 @@ export async function requireAdmin(
 	redirectFrom: string
 ): Promise<void> {
 	if (!userId) {
-		throw redirect(303, `/auth?redirectTo=${encodeURIComponent(redirectFrom)}`);
+		throw redirect(303, `${resolve('/auth')}?returnTo=${encodeURIComponent(redirectFrom)}`);
 	}
 	const ok = await isAdmin(supabase, userId);
 	if (!ok) throw error(404, 'Not found');

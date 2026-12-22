@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import { syncInFlight } from '$lib/components/local-user-state';
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import { buildHeatmapWeeks } from '$lib/utils/dates';
@@ -19,7 +21,6 @@
 	import type { AdjectiveGenderKey } from '$lib/types';
 	import { ALL_CASES, ALL_ADJECTIVE_GENDER_KEYS, CASE_LABELS, isCase } from '$lib/types';
 	import { progress as progressStore, resetProgress } from '$lib/engine/progress';
-	import { onMount } from 'svelte';
 	import RefreshCcw from '@lucide/svelte/icons/refresh-ccw';
 	import Pencil from '@lucide/svelte/icons/pencil';
 
@@ -851,8 +852,21 @@
 		}
 	});
 
+	// Copy the saved email settings into the form only when the saved values
+	// themselves change (first load, after a save). A background refetch
+	// returns a new object with the same values, and must not put back a
+	// toggle the learner has changed but not saved yet.
+	let appliedEmailSettings: string | null = null;
 	$effect(() => {
 		if (serverProfile) {
+			const saved = JSON.stringify([
+				serverProfile.email_reminders,
+				serverProfile.teacher_email_updates,
+				serverProfile.reminder_days,
+				serverProfile.reminder_hour_utc
+			]);
+			if (saved === appliedEmailSettings) return;
+			appliedEmailSettings = saved;
 			emailReminders = serverProfile.email_reminders;
 			teacherEmailUpdates = serverProfile.teacher_email_updates;
 			reminderDaysUtc =
@@ -898,13 +912,12 @@
 		hoveredHeatmapDay = null;
 	}
 
-	// Refresh server data whenever the profile page mounts so freshly-synced
-	// practice sessions (e.g. from a few seconds ago on the practice page) show
-	// up in the heatmap, and newly earned badges / progress are visible.
+	// Arriving from the drill page, its last answers may still be on their way
+	// to the server while this page's data was loaded. Reload once that sync
+	// lands; when none is in flight (the usual case) nothing is re-fetched.
 	onMount(() => {
-		if (user) {
-			void invalidateAll();
-		}
+		const pending = syncInFlight();
+		if (pending) void pending.then(() => invalidateAll());
 	});
 </script>
 
@@ -2213,9 +2226,11 @@
 									</button>
 									<button
 										type="button"
-										onclick={() => {
-											clearMistakes();
+										onclick={async () => {
 											confirmingClearMistakes = false;
+											// Signed in, the account's list is emptied too, or the
+											// next page load would merge it straight back.
+											await clearMistakes(user ? getSupabaseBrowserClient() : undefined);
 										}}
 										class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-opacity hover:bg-red-700"
 									>
@@ -2649,7 +2664,7 @@
 							// reset immediately without waiting for a full page reload.
 							resetProgress();
 							clearStreak();
-							clearMistakes();
+							await clearMistakes(user ? getSupabaseBrowserClient() : undefined);
 							clearBadges();
 							clearMasteryCelebrations();
 							badges = getAllBadges();

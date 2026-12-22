@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { safeRedirectPath } from '$lib/utils/safe-redirect';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import { getSupabaseBrowserClient, sendPasswordResetEmail } from '$lib/supabase';
@@ -30,11 +31,8 @@
 	function getRedirectUrl(): string {
 		const redirectPath =
 			page.url.searchParams.get('redirect') ?? page.url.searchParams.get('returnTo') ?? '';
-		// Validate redirect is a relative path to prevent open redirects
-		if (redirectPath && redirectPath.startsWith('/') && !redirectPath.startsWith('//')) {
-			return redirectPath;
-		}
-		return resolve('/');
+		// Validate redirect is a same-site path to prevent open redirects
+		return safeRedirectPath(redirectPath, page.url.origin) ?? resolve('/');
 	}
 
 	// Redirect already-authenticated users to the intended destination or home
@@ -80,11 +78,10 @@
 		if (mode === 'signup') {
 			// Preserve returnTo through the email confirmation round-trip so users who
 			// signed up via an invite link land back on the join flow after confirming.
-			const returnTo = page.url.searchParams.get('returnTo');
-			const callbackUrl =
-				returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')
-					? `${page.url.origin}/auth/callback?returnTo=${encodeURIComponent(returnTo)}`
-					: `${page.url.origin}/auth/callback`;
+			const returnTo = safeRedirectPath(page.url.searchParams.get('returnTo'), page.url.origin);
+			const callbackUrl = returnTo
+				? `${page.url.origin}/auth/callback?returnTo=${encodeURIComponent(returnTo)}`
+				: `${page.url.origin}/auth/callback`;
 			const { data, error: err } = await supabase.auth.signUp({
 				email,
 				password,
@@ -123,11 +120,10 @@
 	async function handleGoogleOAuth() {
 		loading = true;
 		error = '';
-		const returnTo = page.url.searchParams.get('returnTo');
-		const callbackUrl =
-			returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')
-				? `${page.url.origin}/auth/callback?returnTo=${encodeURIComponent(returnTo)}`
-				: `${page.url.origin}/auth/callback`;
+		const returnTo = safeRedirectPath(page.url.searchParams.get('returnTo'), page.url.origin);
+		const callbackUrl = returnTo
+			? `${page.url.origin}/auth/callback?returnTo=${encodeURIComponent(returnTo)}`
+			: `${page.url.origin}/auth/callback`;
 		const { error: err } = await supabase.auth.signInWithOAuth({
 			provider: 'google',
 			options: { redirectTo: callbackUrl }
@@ -147,11 +143,10 @@
 		loading = true;
 		error = '';
 
-		const returnTo = page.url.searchParams.get('returnTo');
-		const recoveryRedirect =
-			returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')
-				? `${page.url.origin}/auth/confirm?returnTo=${encodeURIComponent(returnTo)}`
-				: `${page.url.origin}/auth/confirm`;
+		const returnTo = safeRedirectPath(page.url.searchParams.get('returnTo'), page.url.origin);
+		const recoveryRedirect = returnTo
+			? `${page.url.origin}/auth/confirm?returnTo=${encodeURIComponent(returnTo)}`
+			: `${page.url.origin}/auth/confirm`;
 
 		const { error: err } = await sendPasswordResetEmail(email, recoveryRedirect);
 

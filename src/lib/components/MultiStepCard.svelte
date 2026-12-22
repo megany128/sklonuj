@@ -28,6 +28,7 @@
 	import { getAdjectiveGenderKey } from '$lib/engine/adjective-drill';
 	import { stripDiacritics } from '$lib/utils/diacritics';
 	import paradigmsData from '$lib/data/paradigms.json';
+	import { keyBelongsElsewhere } from './drill-keys';
 
 	interface ParadigmEntry {
 		id: string;
@@ -325,8 +326,10 @@
 
 	// Keyboard navigation
 	function handleWindowKeydown(e: KeyboardEvent) {
+		// Keys meant for a modal, or Enter / Space aimed at a focused button or
+		// link (the speaker, the report button), are not this card's.
+		if (keyBelongsElsewhere(e)) return;
 		const target = e.target instanceof HTMLElement ? e.target : null;
-		if (target?.closest('[data-modal]')) return;
 		const inTextField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
 		// Paradigm step: M/F/N picks the gender, then 1–n the paradigm.
@@ -645,6 +648,7 @@
 
 							<button
 								type="button"
+								data-drill-own
 								onclick={advanceFromParadigm}
 								class="w-full max-w-sm rounded-[48px] bg-emphasis py-3 text-base font-semibold text-text-inverted transition-opacity hover:opacity-90 active:opacity-80"
 							>
@@ -710,6 +714,7 @@
 
 							<button
 								type="button"
+								data-drill-own
 								onclick={advanceFromCase}
 								class="w-full max-w-sm rounded-[48px] bg-emphasis py-3 text-base font-semibold text-text-inverted transition-opacity hover:opacity-90 active:opacity-80"
 							>
@@ -878,6 +883,7 @@
 
 							<button
 								type="button"
+								data-drill-own
 								onclick={advanceFromForm}
 								class="w-full max-w-md rounded-[48px] bg-emphasis py-3 text-base font-semibold text-text-inverted transition-opacity hover:opacity-90 active:opacity-80"
 							>
@@ -1022,6 +1028,7 @@
 
 							<button
 								type="button"
+								data-drill-own
 								onclick={advanceFromAdjective}
 								class="w-full max-w-md rounded-[48px] bg-emphasis py-3 text-base font-semibold text-text-inverted transition-opacity hover:opacity-90 active:opacity-80"
 							>
@@ -1161,6 +1168,7 @@
 
 						<button
 							type="button"
+							data-drill-own
 							onclick={handleFinalAdvance}
 							class="w-full max-w-sm rounded-[48px] bg-emphasis py-3.5 text-lg font-semibold text-text-inverted transition-opacity hover:opacity-90 active:opacity-80"
 						>

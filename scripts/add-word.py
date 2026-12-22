@@ -11,9 +11,20 @@ For each lemma, the script:
   1. Resolves the MorphoDiTa lemma ID
   2. Generates all inflected forms
   3. Fetches an English translation from kaikki.org (Wiktionary)
-  4. Auto-detects the paradigm
+  4. Auto-detects the paradigm (scripts/paradigm_detect.py)
   5. Displays everything for confirmation
   6. Appends to starter_lemmas.txt and starter_nouns_meta.csv
+
+It does not touch word_bank.json. Afterwards build just the new lemmas with
+the command it prints:
+
+    python3 scripts/build_word_bank_morphodita.py --merge --only "práce,kůň"
+
+The category and semantic-tag choices offered at the prompt are read from
+src/lib/data/sentence_templates.json (the ``lemmaCategory`` and
+``semanticTags`` values templates actually ask for), so they cannot go stale.
+The detected paradigm is only written to the meta CSV when you confirm it at
+the prompt; left blank, the builder detects it again from the forms.
 """
 
 import argparse
@@ -28,9 +39,13 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from paradigm_detect import PARADIGMS, detect_paradigm
+
 SCRIPT_DIR = Path(__file__).parent
 META_CSV_PATH = SCRIPT_DIR / "starter_nouns_meta.csv"
 LEMMAS_PATH = SCRIPT_DIR / "starter_lemmas.txt"
+TEMPLATES_PATH = SCRIPT_DIR.parent / "src" / "lib" / "data" / "sentence_templates.json"
+META_CSV_HEADER = ["lemma", "translation", "paradigm", "difficulty", "categories", "note"]
 
 # --- MorphoDiTa API ---
 MORPHODITA_API = "https://lindat.mff.cuni.cz/services/morphodita/api"
@@ -54,18 +69,6 @@ GENDER_LABEL: Dict[str, str] = {
     "n": "neuter",
 }
 
-SOFT_CONSONANTS: Set[str] = set("žšščřťďňjc")
-
-PARADIGM_RULES: Dict[Tuple[str, bool, str], str] = {
-    ("n", False, "í"): "stavení",
-    ("n", False, "o"): "město",
-    ("n", False, "e"): "moře",
-    ("n", False, "ě"): "moře",
-    ("f", False, "a"): "žena",
-    ("f", False, "e"): "růže",
-    ("f", False, "ě"): "růže",
-}
-
 PARADIGM_DESCRIPTIONS: Dict[str, str] = {
     "pán": "Hard masculine animate",
     "muž": "Soft masculine animate",
@@ -74,7 +77,9 @@ PARADIGM_DESCRIPTIONS: Dict[str, str] = {
     "stroj": "Soft masculine inanimate",
     "žena": "Hard feminine -a stem",
     "růže": "Soft feminine -e stem",
-    "kost": "Consonant-ending feminine",
+    "píseň": "Soft consonant-ending feminine (gen -e)",
+    "kost": "Consonant-ending feminine (gen -i)",
+    "soudce": "Masculine animate -e stem",
     "město": "Hard neuter -o stem",
     "moře": "Soft neuter -e stem",
     "kuře": "Neuter -e stem (t-stem)",
@@ -83,61 +88,27 @@ PARADIGM_DESCRIPTIONS: Dict[str, str] = {
 
 VALID_DIFFICULTIES: Set[str] = {"A1", "A2", "B1", "B2"}
 
-SEMANTIC_TAGS: List[str] = [
-    "people",
-    "abstract",
-    "readable",
-    "meal",
-    "event",
-]
 
-BROAD_CATEGORIES: List[str] = [
-    "animals",
-    "body",
-    "family",
-    "food",
-    "misc",
-    "nature",
-    "objects",
-    "places",
-    "time",
-    "transportation",
-]
+def load_template_vocabulary(path: Path = TEMPLATES_PATH) -> Tuple[List[str], List[str]]:
+    """Return (categories, semantic tags) that sentence templates actually use.
 
-
-def detect_paradigm(lemma: str, gender: str, animate: bool) -> str:
-    """Detect the paradigm from gender, animacy, and word ending."""
-    lower = lemma.lower()
-    last = lower[-1] if lower else ""
-
-    key = (gender, animate, last)
-    if key in PARADIGM_RULES:
-        return PARADIGM_RULES[key]
-
-    if gender == "n":
-        return "město"
-
-    if gender == "f":
-        return "kost"
-
-    if gender == "m":
-        if last == "a":
-            return "předseda"
-        is_soft = last in SOFT_CONSONANTS
-        if animate:
-            return "muž" if is_soft else "pán"
-        else:
-            return "stroj" if is_soft else "hrad"
-
-    if last == "a":
-        return "žena"
-    if last == "o":
-        return "město"
-    if last in ("e", "ě"):
-        return "růže"
-    if last == "í":
-        return "stavení"
-    return "hrad"
+    ``lemmaCategory`` (a string or a list) is what a noun's ``categories``
+    must contain for a template to pick it; ``semanticTags`` narrow that
+    further. ``any`` matches every noun, so it is not a category to assign.
+    """
+    with open(path, encoding="utf-8") as f:
+        templates = json.load(f)
+    categories: Set[str] = set()
+    tags: Set[str] = set()
+    for template in templates:
+        lemma_category = template.get("lemmaCategory")
+        if isinstance(lemma_category, str):
+            categories.add(lemma_category)
+        elif isinstance(lemma_category, list):
+            categories.update(str(c) for c in lemma_category)
+        tags.update(str(t) for t in template.get("semanticTags") or [])
+    categories.discard("any")
+    return sorted(categories), sorted(tags - categories)
 
 
 def _morphodita_api(endpoint: str, data: str) -> dict:
@@ -344,7 +315,11 @@ def append_to_meta_csv(
     difficulty: str,
     categories: str,
 ) -> None:
-    """Append a row to starter_nouns_meta.csv."""
+    """Append a row to starter_nouns_meta.csv.
+
+    ``paradigm`` is an override for the builder: pass "" unless a human
+    confirmed it, so an unconfirmed guess is never stored as fact.
+    """
     file_exists = path.exists()
 
     # Read existing content to check if it ends with newline
@@ -360,9 +335,11 @@ def append_to_meta_csv(
         if needs_newline:
             f.write("\n")
         if not file_exists:
-            f.write("lemma,translation,paradigm,difficulty,categories\n")
-        writer = csv.writer(f)
-        writer.writerow([lemma, translation, paradigm, difficulty, categories])
+            f.write(",".join(META_CSV_HEADER) + "\n")
+        writer = csv.writer(f, lineterminator="\n")
+        # Six columns, matching the header: the last one is ``note``
+        # (declensionNote), left empty here.
+        writer.writerow([lemma, translation, paradigm, difficulty, categories, ""])
 
 
 def display_word_info(
@@ -390,10 +367,14 @@ def display_word_info(
 def prompt_confirmation(
     lemma: str,
     auto_translation: str,
-) -> Optional[Tuple[str, str, str]]:
+    detected_paradigm: str,
+    template_categories: List[str],
+    template_tags: List[str],
+) -> Optional[Tuple[str, str, str, str]]:
     """
     Prompt user for confirmation and optional overrides.
-    Returns (translation, difficulty, categories) or None to skip.
+    Returns (translation, difficulty, categories, paradigm) or None to skip.
+    ``paradigm`` is "" unless the user confirmed or typed one.
     """
     print()
     response = input(f"  Add '{lemma}'? [Y/n/s(kip)] ").strip().lower()
@@ -422,22 +403,40 @@ def prompt_confirmation(
     else:
         difficulty = "A2"
 
-    # Broad category
-    print(f"  Available categories: {', '.join(BROAD_CATEGORIES)}")
+    # Paradigm: stored only when confirmed, otherwise the builder detects it.
+    paradigm = ""
+    para_input = input(
+        f"  Paradigm: detected '{detected_paradigm}'. Store it? "
+        "[y = store it / another paradigm name / Enter = leave to the builder]: "
+    ).strip().lower()
+    if para_input in ("y", "yes"):
+        paradigm = detected_paradigm
+    elif para_input in PARADIGMS:
+        paradigm = para_input
+    elif para_input and para_input not in ("n", "no"):
+        print(f"  '{para_input}' is not one of the 14 paradigms; leaving it to the builder.")
+
+    # Category (what templates join on)
+    print(f"  Categories used by templates: {', '.join(template_categories)}")
     cat_input = input("  Category (default misc): ").strip().lower()
-    category = cat_input if cat_input and cat_input in BROAD_CATEGORIES else "misc"
+    if cat_input and cat_input not in template_categories:
+        print(f"  No template asks for '{cat_input}'; using misc.")
+    category = cat_input if cat_input in template_categories else "misc"
 
     # Semantic tags
-    print(f"  Available semantic tags: {', '.join(SEMANTIC_TAGS)}")
+    print(f"  Semantic tags used by templates: {', '.join(template_tags)}")
     print("  (These control which sentence templates the word can appear in.)")
     tags_input = input("  Semantic tags (comma-separated, or press Enter to skip): ").strip()
-    if tags_input:
-        tags = [t.strip().lower() for t in tags_input.split(",") if t.strip()]
-        categories = ",".join([category] + tags)
-    else:
-        categories = category
+    tags: List[str] = []
+    for tag in (t.strip().lower() for t in tags_input.split(",")):
+        if not tag or tag == category or tag in tags:
+            continue
+        if tag not in template_tags and tag not in template_categories:
+            print(f"  NOTE: no template uses '{tag}' yet; keeping it anyway.")
+        tags.append(tag)
+    categories = ",".join([category] + tags)
 
-    return translation, difficulty, categories
+    return translation, difficulty, categories, paradigm
 
 
 def process_lemma(
@@ -445,6 +444,8 @@ def process_lemma(
     existing_lemmas: Set[str],
     translations_cache: Dict[str, str],
     dry_run: bool,
+    template_categories: List[str],
+    template_tags: List[str],
 ) -> bool:
     """
     Process a single lemma: resolve, generate forms, display, and optionally add.
@@ -486,7 +487,7 @@ def process_lemma(
     translation = translations_cache.get(lower_lemma, "")
 
     # Step 5: Detect paradigm
-    paradigm = detect_paradigm(lower_lemma, gender, animate)
+    paradigm = detect_paradigm(lower_lemma, gender, animate, sg, pl)
 
     # Step 6: Display
     display_word_info(lower_lemma, gender, animate, translation, paradigm, sg, pl)
@@ -496,16 +497,20 @@ def process_lemma(
         return True
 
     # Step 7: Prompt for confirmation
-    overrides = prompt_confirmation(lower_lemma, translation)
+    overrides = prompt_confirmation(
+        lower_lemma, translation, paradigm, template_categories, template_tags
+    )
     if overrides is None:
         print(f"  Skipped '{lower_lemma}'.")
         return False
 
-    final_translation, difficulty, categories = overrides
+    final_translation, difficulty, categories, confirmed_paradigm = overrides
 
     # Step 8: Append to files
     append_to_lemmas_file(LEMMAS_PATH, lower_lemma)
-    append_to_meta_csv(META_CSV_PATH, lower_lemma, final_translation, paradigm, difficulty, categories)
+    append_to_meta_csv(
+        META_CSV_PATH, lower_lemma, final_translation, confirmed_paradigm, difficulty, categories
+    )
 
     # Track so we don't add duplicates in the same session
     existing_lemmas.add(lower_lemma)
@@ -567,12 +572,22 @@ def main() -> int:
             file=sys.stderr,
         )
 
+    template_categories, template_tags = load_template_vocabulary()
+
     # Process each lemma
-    added_count = 0
+    added: List[str] = []
     for lemma in lemmas:
-        success = process_lemma(lemma, existing_lemmas, translations_cache, args.dry_run)
+        success = process_lemma(
+            lemma,
+            existing_lemmas,
+            translations_cache,
+            args.dry_run,
+            template_categories,
+            template_tags,
+        )
         if success:
-            added_count += 1
+            added.append(lemma)
+    added_count = len(added)
 
     # Summary
     print(f"\n{'=' * 50}")
@@ -582,8 +597,9 @@ def main() -> int:
         print(f"Done. {added_count} word(s) added.")
         if added_count > 0:
             print(
-                "\nReminder: Run `python3 scripts/build_word_bank_morphodita.py` "
-                "to rebuild the word bank."
+                "\nNext, build just these into the word bank (never a bare rebuild):\n"
+                f'  python3 scripts/build_word_bank_morphodita.py --merge --only "{",".join(added)}"\n'
+                "then `pnpm tts:generate` for the new forms' audio."
             )
     print(f"{'=' * 50}")
 

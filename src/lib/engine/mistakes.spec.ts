@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { loadWordBank } from './drill';
 import { loadAdjectiveBank } from './adjective-drill';
 import { loadPronounBank } from './pronoun-drill';
@@ -7,7 +9,11 @@ import {
 	parseMistakeRecords,
 	type BankLemmaSets,
 	type MistakeRecord,
-	loadBankLemmaSets
+	loadBankLemmaSets,
+	addMistake,
+	clearMistakes,
+	mistakeRecords,
+	syncMistakesToSupabase
 } from './mistakes';
 
 const STORAGE_KEY = 'sklonuj_mistakes';
@@ -239,7 +245,7 @@ describe('loading mistakes from localStorage', () => {
 		const module = await import('./mistakes');
 		// The check against the banks runs in the background after load.
 		await module.purgeRemovedWords();
-		return { records: module.getAllMistakes(), storage };
+		return { records: get(module.mistakeRecords), storage };
 	}
 
 	it('drops mistakes on removed lemmas and writes the cleaned list back', async () => {
@@ -280,7 +286,7 @@ describe('loading mistakes from localStorage', () => {
 		});
 		const module = await import('./mistakes');
 		await module.purgeRemovedWords();
-		expect(module.getAllMistakes()).toEqual([]);
+		expect(get(module.mistakeRecords)).toEqual([]);
 		expect(drill).not.toHaveBeenCalled();
 		vi.doUnmock('./drill');
 	});
@@ -289,5 +295,55 @@ describe('loading mistakes from localStorage', () => {
 		expect((await loadWithStorage(null)).records).toEqual([]);
 		expect((await loadWithStorage('{not json')).records).toEqual([]);
 		expect((await loadWithStorage('{"lemma":"hrad"}')).records).toEqual([]);
+	});
+});
+
+describe('clearing mistakes', () => {
+	/** A real client whose requests go to `bodies` instead of the network. */
+	function fakeClient(bodies: unknown[]): SupabaseClient {
+		const client = createClient('http://localhost', 'anon-key', {
+			auth: { persistSession: false, autoRefreshToken: false },
+			global: {
+				fetch: async (_input, init) => {
+					bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
+					return new Response('[]', { status: 201 });
+				}
+			}
+		});
+		vi.spyOn(client.auth, 'getUser').mockResolvedValue({
+			data: {
+				user: {
+					id: 'user-1',
+					app_metadata: {},
+					user_metadata: {},
+					aud: 'authenticated',
+					created_at: '2026-01-01T00:00:00Z'
+				}
+			},
+			error: null
+		});
+		return client;
+	}
+
+	it('clears this device only when given no client', async () => {
+		addMistake(makeMistake());
+		await clearMistakes();
+		expect(get(mistakeRecords)).toEqual([]);
+	});
+
+	it('writes the empty list to the account when given a client', async () => {
+		const upserts: unknown[] = [];
+		addMistake(makeMistake());
+		await clearMistakes(fakeClient(upserts));
+		expect(get(mistakeRecords)).toEqual([]);
+		expect(upserts).toHaveLength(1);
+		expect(upserts[0]).toMatchObject({ user_id: 'user-1', mistakes: [] });
+	});
+
+	it('an ordinary sync never writes an empty list', async () => {
+		const upserts: unknown[] = [];
+		mistakeRecords.set([]);
+		expect(await syncMistakesToSupabase(fakeClient(upserts), 'user-1')).toBe(true);
+		expect(upserts).toEqual([]);
 	});
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -7,6 +8,12 @@
 	import TeacherFeedback from '$lib/components/ui/TeacherFeedback.svelte';
 	import { ALL_CASES, CASE_LABELS, ALL_DRILL_TYPES, DRILL_TYPE_LABELS } from '$lib/types';
 	import kzkChaptersJson from '$lib/data/kzk_chapters.json';
+	import {
+		DUE_DATE_ISO_FIELD,
+		isoToInputValue,
+		localInputToIso,
+		stampDueDateIso
+	} from '../../../../due-date';
 
 	function isRecord(v: unknown): v is Record<string, unknown> {
 		return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -68,10 +75,19 @@
 	});
 
 	let submitting = $state(false);
-	let editDueDateValue = $state('');
-	$effect(() => {
-		if (assignment?.dueDate) editDueDateValue = formatDateForInput(assignment.dueDate);
+	// The stored due date is an instant. The field shows it on the teacher's own
+	// clock, which only the browser knows; the server-rendered form (and a
+	// browser without JavaScript) shows it in UTC, which is also how the server
+	// reads a submission that carries no instant. Typing in the field overrides
+	// the derived value until the assignment itself changes.
+	let inBrowser = $state(false);
+	onMount(() => {
+		inBrowser = true;
 	});
+	let editDueDateValue = $derived(
+		assignment?.dueDate ? isoToInputValue(assignment.dueDate, inBrowser ? 'local' : 'utc') : ''
+	);
+	let editDueDateIso = $derived(localInputToIso(editDueDateValue) ?? '');
 
 	// Multi-select content toggles
 	let editNounsSelected = $state(true);
@@ -111,13 +127,6 @@
 			if (editAdjectivesSelected && total <= 1) return;
 			editAdjectivesSelected = !editAdjectivesSelected;
 		}
-	}
-
-	function formatDateForInput(isoDate: string): string {
-		const d = new Date(isoDate);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		// Use UTC methods so the pre-filled value matches what was stored as UTC
-		return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 	}
 
 	function toggleAllCheckboxes(e: MouseEvent, name: string): void {
@@ -205,7 +214,8 @@
 						}
 					}
 				}}
-				use:enhance={() => {
+				use:enhance={({ formData }) => {
+					stampDueDateIso(formData);
 					submitting = true;
 					return async ({ update }) => {
 						submitting = false;
@@ -474,6 +484,7 @@
 						bind:value={editDueDateValue}
 						class="w-full rounded-xl border border-card-stroke bg-card-bg px-3 py-2 text-sm text-text-default focus:border-emphasis focus:outline-none"
 					/>
+					<input type="hidden" name={DUE_DATE_ISO_FIELD} value={editDueDateIso} />
 					{#if editDueDateValue && new Date(editDueDateValue) < new Date()}
 						<p class="mt-1 text-xs text-warning-text">
 							This due date is in the past. Students may see it as overdue.

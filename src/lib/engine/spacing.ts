@@ -3,8 +3,9 @@
  * nouns, one paradigm type × gender × case × number for adjectives, one
  * pronoun × case × number for pronouns. What a learner acquires in a
  * declension drill is the ending rule, not the word, so the cell — not the
- * lemma — is the unit that gets spaced. The lemma-level weighting inside a
- * cell (see `weightedRandom` in drill.ts) still picks the exemplar.
+ * lemma — is the unit that gets spaced: `weightedRandom` in drill.ts picks
+ * the paradigm cell by `cellWeight` first, and only then an exemplar inside
+ * it by lemma-level weighting.
  *
  * Each cell carries a Leitner box. A correct answer moves it up one box, a
  * miss drops it two (a slip on one irregular exemplar should not fully reset

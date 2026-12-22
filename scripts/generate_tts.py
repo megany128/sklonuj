@@ -21,10 +21,19 @@ Flags:
     --only "a,b,c"        regenerate only the listed strings and merge into
                           the existing manifest. Implies --force.
     --prune               after a full run, delete MP3s no longer referenced
-                          by the manifest.
-    --limit N             smoke-test: process only the first N items.
+                          by the manifest. Refused with --only or --limit: a
+                          partial run does not know the full set of files.
+    --limit N             smoke-test: process only the first N items. Like
+                          --only it merges into the existing manifest, so it
+                          never truncates index.json / forms.json.
     --dry-run             count items and chars without generating.
     --force               rebuild all files, ignoring existing ones.
+    --out-dir <dir>       write MP3s and manifests somewhere other than
+                          static/audio (for trying the script out).
+
+A text is listed in the manifest only when its MP3 exists and is non-empty,
+so a failed synthesis is never advertised to the app; the run exits non-zero
+and a re-run picks the failures up.
 
 The script is resumable: files that already exist are skipped. Re-runs
 after small edits take seconds, not minutes. Run this after editing any of
@@ -213,6 +222,14 @@ def _synthesis_text(text: str) -> str:
     return f"{text}."
 
 
+def has_audio(abs_path: Path) -> bool:
+    """True when the MP3 exists and is not empty."""
+    try:
+        return abs_path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 async def synth_one(text: str, voice: str, abs_path: Path) -> None:
     import edge_tts  # lazily imported so --help works pre-bootstrap
 
@@ -258,8 +275,7 @@ async def run(
     async def worker(text: str) -> None:
         nonlocal generated, skipped, done
         rel, abs_path = path_for(voice, text)
-        entries[text] = rel
-        if not force and abs_path.exists() and abs_path.stat().st_size > 0:
+        if not force and has_audio(abs_path):
             skipped += 1
         else:
             async with sem:
@@ -271,6 +287,11 @@ async def run(
                     # Print each failure live so we can diagnose mid-run
                     # without waiting for the full batch to finish.
                     print(f"FAIL {text!r}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        # Only advertise a text whose recording is really on disk. After a
+        # failed forced re-synthesis the previous file is still there
+        # (synth_one writes to .part first), so its entry stays valid.
+        if has_audio(abs_path):
+            entries[text] = rel
         done += 1
         if done % 100 == 0 or done == total:
             print(f"[{done}/{total}] generated={generated} skipped={skipped} failed={len(failures)}", flush=True)
@@ -322,7 +343,17 @@ def write_forms(manifest: dict[str, object]) -> None:
 def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Pre-generate Czech TTS audio via edge-tts")
     p.add_argument("--voice", default=DEFAULT_VOICE, help=f"Edge TTS voice name (default: {DEFAULT_VOICE})")
-    p.add_argument("--limit", type=int, default=None, help="Only generate the first N items")
+    p.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Only generate the first N items; merges into the existing manifest like --only",
+    )
+    p.add_argument(
+        "--out-dir",
+        default=None,
+        help="Output directory for MP3s and manifests (default: static/audio)",
+    )
     p.add_argument("--dry-run", action="store_true", help="Count items and total chars without generating")
     p.add_argument("--force", action="store_true", help="Regenerate even if MP3 already exists")
     p.add_argument(
@@ -333,7 +364,8 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
     p.add_argument(
         "--prune",
         action="store_true",
-        help="After generation, delete MP3 files under static/audio/cs/ that aren't in the manifest.",
+        help="After a full run, delete MP3 files under static/audio/cs/ that aren't in the "
+        "manifest. Not allowed with --only or --limit.",
     )
     return p.parse_args(list(argv))
 
@@ -353,7 +385,24 @@ def prune_orphans(keep_rel_paths: set[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    global OUT_DIR
     args = parse_args(argv)
+    if args.out_dir:
+        OUT_DIR = Path(args.out_dir).resolve()
+
+    # A partial run sees only some of the texts: it must merge into the
+    # existing manifest instead of replacing it, and must never prune.
+    partial = args.only is not None or args.limit is not None
+    if partial and args.prune:
+        print(
+            "error: --prune needs a full run; it cannot be combined with --only or --limit "
+            "(every recording outside the partial set would be deleted).",
+            file=sys.stderr,
+        )
+        return 2
+    if args.limit is not None and args.limit < 0:
+        print("error: --limit must be 0 or more", file=sys.stderr)
+        return 2
 
     if args.only is not None:
         texts = sorted({s.strip() for s in args.only.split(",") if s.strip()})
@@ -372,11 +421,11 @@ def main(argv: list[str]) -> int:
 
     # Paths are sha1(voice|text) and the app computes them from the manifest's
     # one voice, so a partial run can't add a second voice to it.
-    if args.only is not None:
+    if partial:
         prior_voice = manifest_voice()
         if prior_voice is not None and prior_voice != args.voice:
             print(
-                f"error: the manifest was generated with voice {prior_voice}; --only cannot "
+                f"error: the manifest was generated with voice {prior_voice}; --only / --limit cannot "
                 f"add {args.voice} to it. Regenerate everything with the new voice instead.",
                 file=sys.stderr,
             )
@@ -385,9 +434,9 @@ def main(argv: list[str]) -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     entries, generated, skipped, failures = asyncio.run(run(texts, args.voice, args.force))
 
-    # With --only we're patching a subset — merge into the existing manifest
-    # rather than overwriting it with just the patched entries.
-    if args.only is not None:
+    # With --only / --limit we're patching a subset — merge into the existing
+    # manifest rather than overwriting it with just the patched entries.
+    if partial:
         manifest_path = OUT_DIR / "index.json"
         if manifest_path.exists():
             try:
@@ -402,8 +451,13 @@ def main(argv: list[str]) -> int:
     write_manifest(entries, args.voice)
 
     pruned = 0
-    if args.prune and args.only is None:
-        pruned = prune_orphans(set(entries.values()))
+    if args.prune:
+        if failures:
+            # A failed text is missing from the manifest; pruning now could
+            # only lose recordings, never tidy anything a re-run wouldn't.
+            print("skipping --prune: some syntheses failed; re-run first", file=sys.stderr)
+        else:
+            pruned = prune_orphans(set(entries.values()))
 
     print(
         f"done: generated={generated} skipped={skipped} failed={len(failures)} "

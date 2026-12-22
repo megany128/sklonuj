@@ -4,7 +4,7 @@
 
 **Sklonuj** — Czech noun/adjective/pronoun declension drill app for CEFR A1–B2 learners. SvelteKit 5 + Svelte 5 runes, Tailwind v4, Supabase (auth + progress sync), deployed to Cloudflare Pages. Audio served from R2 (`audio.sklonuj.com`).
 
-License: project is CC BY-NC-SA 4.0; data inherits CC BY-NC-SA 3.0 from MorphoDiTa. See `DATA_SOURCES.md` before touching licensing.
+License: dual, by content type. Source code is PolyForm Noncommercial 1.0.0 (`LICENSE`); linguistic data and audio (`src/lib/data/**`, `static/audio/**`, the word lists in `scripts/`) are CC BY-NC-SA 4.0 (`LICENSE-DATA`), relicensed from MorfFlex CZ's CC BY-NC-SA 3.0 under its ShareAlike clause. The Wiktionary `translation` glosses stay CC BY-SA 3.0, and Lingofable material is under neither licence. See `DATA_SOURCES.md` before touching licensing.
 
 ## General rules
 
@@ -22,6 +22,7 @@ Default to delegating cohesive multi-file, mechanical, or long-running work to b
 
 ```sh
 pnpm check            # svelte-kit sync && svelte-check  (this repo's typecheck — NOT "typecheck")
+pnpm check:scripts    # tsc over scripts/**/*.ts (scripts/tsconfig.json); svelte-check does not cover them
 pnpm lint             # prettier --check + eslint
 pnpm format           # prettier --write (use this, not `npx prettier`)
 pnpm build            # may be needed after cross-package changes
@@ -59,8 +60,8 @@ pnpm test             # vitest --run
 - `progress.ts` — Svelte writable + localStorage; `caseScores`, `paradigmScores`, `lemmaScores`, `cellSchedule`, `longestStreak`, `level`, `lastSession`. `pickWeightedCase` delegates to `spacing.ts`.
 - `spacing.ts` — pure spaced-weighting over cells (noun paradigm × case × number, adjective type × gender × case × number, pronoun × case × number): Leitner box per cell (+1 correct, −2 miss), weight ramps from 0.5 just after an attempt to 4 when due (10 min, 1, 3, 7, 14, 30 d), capped at 5.75; unseen = 3. Drives case, noun-paradigm, adjective and pronoun pickers; lemma weighting inside a cell still picks the exemplar. Production answers advance the paradigm cell; `case_identification` advances a per-case recognition cell (`c:<case>:<number>`) instead; a wrong ending drops two boxes, a skip or a diacritics near-miss one, and an assisted answer (correct after a hint, or any in-session re-ask) holds the box. `sanitizeCellSchedule` is per-entry — never all-or-nothing.
 - `retry-queue.ts` — pure in-session re-ask queue: a missed question comes back after 3 more questions (max 2 re-asks); the page uses its answer counter as the clock and skips it in review-mistakes mode.
-- `progress-merge.ts` — max-wins merge of local + remote on login (preserves longest streak, sums attempts safely).
-- `mistakes.ts`, `streak.ts`, `achievements.ts`, `guest-sessions.ts` — supporting state.
+- `progress-merge.ts` — `mergeProgress` (max-wins) adopts guest data at sign-up only; a returning user goes through `reconcileReturningUser` (server level wins, more attempts per key, an empty server row means a reset and is kept); `progressEquals` lets the layout skip the write when nothing changed. `src/lib/components/local-user-state.ts` is the one place local data meets an account: it reconciles on load and clears local state on sign-out or account switch, and never merges data stamped with another user.
+- `mistakes.ts`, `streak.ts`, `achievements.ts`, `guest-sessions.ts` — supporting state. The day streak is local (`recordPractice()`), travels in the batched `/api/sync` body (`getStreakForSync`) and is merged on load (later practice day wins). Every "today" is `practiceDate()` from `utils/practice-week.ts`.
 
 Core types in `src/lib/types.ts`: `Case`, `Difficulty`, `Gender`, `Number_`, `DrillType`, `WordEntry`, `AdjectiveEntry`, `PronounEntry`, `SentenceTemplate`, `DrillQuestion`, `MultiStepQuestion`, `DrillResult`, `Progress`, `KzkChaptersConfig`.
 
@@ -68,24 +69,27 @@ Core types in `src/lib/types.ts`: `Case`, `Difficulty`, `Gender`, `Number_`, `Dr
 
 Curated banks — **do not hand-edit**; regenerate via pipeline:
 
-- `word_bank.json` (~2.8k nouns), `adjective_bank.json` (~1.2k), `pronoun_bank.json` (~20).
+- `word_bank.json` (~3,200 nouns), `adjective_bank.json` (60), `pronoun_bank.json` (9).
 - `sentence_templates.json`, `adjective_templates.json`, `pronoun_templates.json` — plain JSON, append-able. Each template: `requiredCase`, `number`, `lemmaCategory`, `difficulty`, `trigger`, `why`, optional `semanticTags` / `excludesCategories` / `requiredGender` / `requiredAnimate`.
 - `paradigms.json` — paradigm → `whyNotes`.
 - `curriculum.json`, `kzk_chapters.json` — level/chapter gating.
 - `blocked_template_noun_pairs.json`, `blocked_adj_noun_pairs.json`, `lemma_blocks.json` — three layers of "don't pair these" filters. `lemma_blocks.json` is **baked from Supabase** via `pnpm audit:bake-blocks`; commit the regenerated file.
-- `dictionary.json` (~200k) — read-only lookup reference, not drilled.
+- `dictionary.json` (~18,300 nouns, 5.1 MB) — read-only lookup reference, not drilled.
 
 **`lemmaCategory`** is the join key between templates and nouns/adjectives/pronouns (e.g. `objects`, `animals`, `places`). A word's `categories: string[]` must include the template's `lemmaCategory` to match.
 
 ## Adding words (pipeline, not manual edits)
 
 ```sh
-python3 scripts/add-word.py <lemma> [<lemma>...]      # appends to starter_lemmas.txt + starter_nouns_meta.csv
-python3 scripts/build_word_bank_morphodita.py         # regenerates word_bank.json via MorphoDiTa + kaikki.org
-pnpm tts:generate                                     # generates audio for new forms (resumable)
+python3 scripts/add-word.py <lemma> [<lemma>...]                      # appends to starter_lemmas.txt + starter_nouns_meta.csv
+python3 scripts/build_word_bank_morphodita.py --merge --only "a,b"    # builds just those lemmas into word_bank.json (MorphoDiTa; kaikki.org only if a translation is missing)
+pnpm exec prettier --write src/lib/data/word_bank.json                # the bank is committed Prettier-formatted; the builder's raw output is not
+pnpm tts:generate                                                     # generates audio for new forms (resumable)
 ```
 
-**Adding vocabulary without a full rebuild**: `python3 scripts/build_word_bank_morphodita.py --merge --only "a,b,c"` builds just the listed lemmas and appends them; existing entries are left untouched except for `declensionNote`, which is synced (added, changed or removed) from the meta CSV `note` column. Prefer this over a full rebuild — the JSON carries hand-audited categories/difficulty that `starter_nouns_meta.csv` doesn't fully mirror, and `starter_lemmas.txt` still contains stale junk lines, so a plain `--merge` (no `--only`) would add those too. An existing lemma listed in `--only` is rebuilt in place (forms, variants, translation, note) but keeps its JSON `categories`/`difficulty`/`paradigm` unless you pass `--take-meta`; `--drop "x,y"` removes entries. `--only` requires `--merge`.
+**Always `--merge --only`**: it builds just the listed lemmas and appends them; existing entries are left untouched except for `declensionNote`, which is synced (added, changed or removed) from the meta CSV `note` column. The JSON carries nouns and hand-audited categories/difficulty/paradigms that `starter_lemmas.txt` and `starter_nouns_meta.csv` don't mirror, so a run without `--merge` would drop hundreds of nouns and re-tag over a thousand: the builder refuses it unless given `--full-rebuild`, which should not be needed. `starter_lemmas.txt` also still contains stale junk lines, so a plain `--merge` (no `--only`) would add those too. The builder exits non-zero if a requested lemma got no MorphoDiTa forms (give it a full spec in `form_overrides.json`).
+
+**Paradigm and animacy**: `scripts/paradigm_detect.py` is the one paradigm guesser, shared by `add-word.py` and the builder (gender + animacy + nom/gen sg; it agrees with every regular noun in the bank). It only fills in when neither the JSON nor the meta CSV names a paradigm, and `add-word.py` writes its guess to the CSV only when confirmed at the prompt. `animate` is forced to `false` for feminine and neuter nouns (the engine reads it as "can be addressed", see `canVocative`); a spec enforces this, and that every KzK `coreLemmas` entry is in the bank. An existing lemma listed in `--only` is rebuilt in place (forms, variants, translation, note) but keeps its JSON `categories`/`difficulty`/`paradigm` unless you pass `--take-meta`; `--drop "x,y"` removes entries. `--only` requires `--merge`.
 
 **Fixing a wrong declension**: edit `scripts/form_overrides.json` (keys: `sg`/`pl` full primary arrays, `remove_variants_sg`/`_pl` case indices, `variants_sg`/`_pl` extra accepted forms per case index — use these to demote a primary to a variant — plus `gender`/`animate`, `capitalize` for proper nouns, `irregular` for nouns outside the 14 paradigms, and a full `sg`+`pl`+`gender` spec for lemmas MorphoDiTa doesn't know), re-run the builder with `--merge --only <lemma>`. Never hand-patch `word_bank.json` — the next build overwrites it. Adjective bank has its own builder (`build_adjective_bank_morphodita.py`).
 
@@ -110,11 +114,11 @@ Lemmas missing from the bank are reported, not silently dropped. Sheet nouns the
 - Pre-generated MP3s in `static/audio/` keyed by `sha1(voice|text)[:16]`, indexed via `static/audio/index.json` (the contract — don't change the scheme without migrating files).
 - The app downloads `static/audio/forms.json` (the voice plus the texts that have a recording, a sixth the size of `index.json`) and computes each path itself with `audioPathFor` in `src/lib/utils/audio-path.ts`, the mirror of `path_for` in `generate_tts.py`. `pnpm tts:generate` writes both files; a spec fails if they drift or if any path stops matching the scheme.
 - Runtime fallback chain in `src/lib/audio.ts`: manifest MP3 → Web Speech API (Czech voice, with `voiceschanged` warmup for Chrome). 500 ms manifest timeout; sentences (>25 chars or with spaces) skip lookup and go straight to Web Speech.
-- Regenerate with `pnpm tts:generate` after any bank change, then `bash scripts/upload_audio_to_r2.sh sklonuj-audio` (needs `wrangler login` as the gmail Cloudflare account). The script uploads only what changed since its last successful run, tracked in the gitignored `static/audio/.uploaded-index.json`; `--since <ref>` or `--all` override that. Voicing must be applied before hashing.
+- Regenerate with `pnpm tts:generate` after any bank change, then `bash scripts/upload_audio_to_r2.sh sklonuj-audio` (needs `wrangler login` as the gmail Cloudflare account). The script uploads only what changed since its last successful run, tracked in the gitignored `static/audio/.uploaded-index.json`: new paths, plus files modified after that snapshot (a re-recorded form keeps its path); `--since <ref>` (new paths only) or `--all` override that. `--only` and `--limit` runs of the generator merge into the manifests and never prune; a text is listed only once its MP3 exists. Voicing must be applied before hashing.
 
 ## Auth / sync
 
-- Anonymous users: `localStorage` only. Logged-in: Supabase `user_progress` (debounced upsert per result), merged with local on first login.
+- Anonymous users: `localStorage` only. Logged-in: Supabase `user_progress` (batched sync; the endpoint merges scores per key, more attempts wins), reconciled with local on each load and written back only when something changed.
 - Browser client: `src/lib/supabase.ts` (PKCE flow; password reset uses implicit flow because PKCE breaks on tab-switch).
 - Server client: `src/lib/supabase-server.ts`; session attached to `event.locals` in `src/hooks.server.ts` (also sets CSP, HSTS, frame-deny).
 
@@ -147,7 +151,7 @@ Rules: reuse existing components, use project tokens, respect routing/state/data
 
 ## Watch out for
 
-- **Keep the big data files out of the first load**: `dictionary.json` (4 MB) is loaded on demand through `engine/dictionary.ts`, never imported statically; and nothing in the layout's import graph (`progress.ts`, `mistakes.ts`, …) may import `drill.ts`, `adjective-drill.ts` or `pronoun-drill.ts` statically, or the word bank lands on every page. Pure helpers those modules need live in `adjective-keys.ts`; the banks are reached with `import()`.
+- **Keep the big data files out of the first load**: `dictionary.json` (5.1 MB) is loaded on demand through `engine/dictionary.ts`, never imported statically; and nothing in the layout's import graph (`progress.ts`, `mistakes.ts`, …) may import `drill.ts`, `adjective-drill.ts` or `pronoun-drill.ts` statically, or the word bank lands on every page. Pure helpers those modules need live in `adjective-keys.ts`; the banks are reached with `import()`.
 
 - **Enumeration drift**: drill engine template filters live in `engine/drill.ts`; any pre-gen pipeline (TTS, audit) must stay lock-step. Don't pre-generate sentence audio without solving this.
 - **Voicing must be applied wherever you render or hash Czech text** — engine + TTS + audits.

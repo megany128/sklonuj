@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
-import { Resend, type CreateBatchEmailOptions } from 'resend';
-import { env as privateEnv } from '$env/dynamic/private';
+import type { Resend, CreateBatchEmailOptions } from 'resend';
+import { escapeHtml } from '$lib/server/escape-html';
+import { createMailer, sendEmailBatches } from '../../class-notify.server';
 import type { Actions, PageServerLoad } from './$types';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -24,11 +25,15 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 
 	const supabase = locals.supabase;
 
-	const { data: invitations } = await supabase
+	const { data: invitations, error: invitationsError } = await supabase
 		.from('class_invitations')
 		.select('id, email, status, created_at, expires_at')
 		.eq('class_id', classData.id)
 		.order('created_at', { ascending: false });
+
+	if (invitationsError) {
+		console.error('/classes/[id]/invite: failed to load invitations', invitationsError);
+	}
 
 	const parsed: InvitationRow[] = [];
 	if (Array.isArray(invitations)) {
@@ -57,8 +62,17 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Resend's batch endpoint accepts at most 100 emails per call. */
-const EMAIL_BATCH_SIZE = 100;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+/** How long an invitation stays valid once sent. */
+const INVITATION_LIFETIME_MS = 30 * MS_PER_DAY;
+/**
+ * A pending invitation younger than this is left alone; an older one is sent
+ * again when the teacher re-enters the address (the first email may have been
+ * missed or filtered, and there is no other way to resend it).
+ */
+const RESEND_AFTER_MS = MS_PER_DAY;
+/** Invitation emails one teacher may send, across all their classes, in any 24 hours. */
+const MAX_INVITATIONS_PER_DAY = 100;
 
 interface InvitationEmailContext {
 	resend: Resend;
@@ -81,8 +95,8 @@ async function buildInvitationEmailContext(
 	userEmail: string | undefined,
 	requestUrl: string
 ): Promise<InvitationEmailContext | null> {
-	const apiKey = privateEnv.RESEND_API_KEY;
-	if (!apiKey) return null;
+	const mailer = createMailer();
+	if (!mailer) return null;
 
 	const [{ data: classInfo }, { data: profile }] = await Promise.all([
 		supabase.from('classes').select('name, class_code').eq('id', classId).single(),
@@ -106,8 +120,8 @@ async function buildInvitationEmailContext(
 	const joinLink = `${origin}/classes/join?code=${encodeURIComponent(classInfo.class_code)}`;
 
 	return {
-		resend: new Resend(apiKey),
-		fromAddress: privateEnv.RESEND_FROM_EMAIL ?? 'Sklonuj <noreply@sklonuj.com>',
+		resend: mailer.resend,
+		fromAddress: mailer.fromAddress,
 		teacherName,
 		className: classInfo.name,
 		joinLink
@@ -118,11 +132,16 @@ function buildInvitationEmail(
 	ctx: InvitationEmailContext,
 	recipientEmail: string
 ): CreateBatchEmailOptions {
-	const { fromAddress, teacherName, className, joinLink } = ctx;
+	const { fromAddress } = ctx;
+	// The class name and the teacher's display name are free text typed by the
+	// teacher; escape them (and the link) before they go into the HTML body.
+	const teacherName = escapeHtml(ctx.teacherName);
+	const className = escapeHtml(ctx.className);
+	const joinLink = escapeHtml(ctx.joinLink);
 	return {
 		from: fromAddress,
 		to: [recipientEmail],
-		subject: `You've been invited to join ${className} on Skloňuj`,
+		subject: `You've been invited to join ${ctx.className} on Skloňuj`,
 		html: `
 			<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
 				<h2>You've been invited to a class!</h2>
@@ -141,30 +160,47 @@ function buildInvitationEmail(
 }
 
 /**
- * Sends emails through Resend's batch endpoint, one API call per chunk of up
- * to 100, chunks sequentially. That keeps a 50-address invite to a single
- * request instead of 50, which would trip Resend's per-second rate limit.
- * The batch API reports success or failure for the whole chunk, so a failed
- * chunk is logged once with its recipient list.
+ * How many invitations this teacher has sent in the last 24 hours, across all
+ * their classes, or null if that could not be determined. `created_at` is
+ * refreshed whenever an invitation is sent again, so it is "last sent at".
  */
-async function sendInvitationEmails(
-	resend: Resend,
-	emails: CreateBatchEmailOptions[]
-): Promise<void> {
-	for (let i = 0; i < emails.length; i += EMAIL_BATCH_SIZE) {
-		const chunk = emails.slice(i, i + EMAIL_BATCH_SIZE);
-		const recipients = chunk.map((e) => e.to).flat();
-		try {
-			// Resend reports API errors in `error` rather than throwing
-			const { error } = await resend.batch.send(chunk);
-			if (error) {
-				console.error('Failed to send class invitation emails to', recipients, error);
-			}
-		} catch (e) {
-			// Email sending failed but the invitations were already created in the DB
-			console.error('Failed to send class invitation emails to', recipients, e);
+async function countRecentInvitations(
+	supabase: App.Locals['supabase'],
+	teacherId: string
+): Promise<number | null> {
+	const { data: classRows, error: classesError } = await supabase
+		.from('classes')
+		.select('id')
+		.eq('teacher_id', teacherId);
+	if (classesError) {
+		console.error("/classes/[id]/invite: failed to load the teacher's classes", classesError);
+		return null;
+	}
+
+	const classIds: string[] = [];
+	if (Array.isArray(classRows)) {
+		for (const row of classRows) {
+			if (isRecord(row) && typeof row.id === 'string') classIds.push(row.id);
 		}
 	}
+	if (classIds.length === 0) return 0;
+
+	const since = new Date(Date.now() - MS_PER_DAY).toISOString();
+	const { count, error: countError } = await supabase
+		.from('class_invitations')
+		.select('id', { count: 'exact', head: true })
+		.in('class_id', classIds)
+		.gte('created_at', since);
+	if (countError) {
+		console.error('/classes/[id]/invite: failed to count recent invitations', countError);
+		return null;
+	}
+	return count ?? 0;
+}
+
+/** Invitations are already saved by the time this runs; failed chunks are logged. */
+async function sendInvitations(resend: Resend, emails: CreateBatchEmailOptions[]): Promise<void> {
+	await sendEmailBatches(resend, emails, 'class invitation');
 }
 
 export const actions: Actions = {
@@ -243,51 +279,96 @@ export const actions: Actions = {
 		// One round-trip: load every existing invitation for these addresses.
 		const { data: existingRows, error: existingError } = await supabase
 			.from('class_invitations')
-			.select('email, status')
+			.select('email, status, created_at, expires_at')
 			.eq('class_id', classId)
 			.in('email', uniqueEmails);
 
-		const existingStatusByEmail = new Map<string, string>();
+		interface ExistingInvitation {
+			status: string;
+			sentAt: number;
+			expiresAt: number;
+		}
+		const existingByEmail = new Map<string, ExistingInvitation>();
 		if (Array.isArray(existingRows)) {
 			for (const row of existingRows) {
 				if (isRecord(row) && typeof row.email === 'string' && typeof row.status === 'string') {
-					existingStatusByEmail.set(row.email, row.status);
+					existingByEmail.set(row.email, {
+						status: row.status,
+						sentAt: typeof row.created_at === 'string' ? new Date(row.created_at).getTime() : NaN,
+						expiresAt: typeof row.expires_at === 'string' ? new Date(row.expires_at).getTime() : NaN
+					});
 				}
 			}
 		}
 
-		// Partition in memory: skip live invitations, (re)create the rest.
-		// New addresses are inserted; expired ones are flipped back to pending
-		// with a fresh expiry. Both go through a single upsert keyed on the
+		// Partition in memory. Skipped: students who already accepted, and
+		// invitations sent within the last day. (Re)sent: new addresses, expired
+		// invitations, and pending ones older than a day or past their expiry,
+		// which used to be reported as "already pending" forever with no way to
+		// send them again. All of those go through a single upsert keyed on the
 		// UNIQUE(class_id, email) constraint from migration 005.
 		const emailsToSend: string[] = [];
+		const nowMs = Date.now();
 		if (existingError) {
 			// Without knowing which invitations exist we cannot safely (re)create any.
+			console.error('/classes/[id]/invite: failed to load existing invitations', existingError);
 			failed += uniqueEmails.length;
 		} else {
 			for (const email of uniqueEmails) {
-				const status = existingStatusByEmail.get(email);
-				if (status === 'pending' || status === 'accepted') {
+				const existing = existingByEmail.get(email);
+				if (existing?.status === 'accepted') {
 					alreadyPending++;
 					continue;
+				}
+				if (existing?.status === 'pending') {
+					// An unreadable timestamp counts as stale, so the invitation is re-sent.
+					const sentRecently = nowMs - existing.sentAt < RESEND_AFTER_MS;
+					const stillValid = existing.expiresAt > nowMs;
+					if (sentRecently && stillValid) {
+						alreadyPending++;
+						continue;
+					}
 				}
 				emailsToSend.push(email);
 			}
 		}
 
+		// Cap what one teacher can send in a day: the form is otherwise a way to
+		// send email from our domain to arbitrary addresses, 50 at a time.
 		if (emailsToSend.length > 0) {
-			const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+			const recentCount = await countRecentInvitations(supabase, user.id);
+			if (recentCount === null) {
+				return fail(500, { message: 'Failed to send invitations. Please try again.' });
+			}
+			const remaining = Math.max(0, MAX_INVITATIONS_PER_DAY - recentCount);
+			if (emailsToSend.length > remaining) {
+				return fail(429, {
+					message:
+						remaining === 0
+							? `You've reached the limit of ${MAX_INVITATIONS_PER_DAY} invitations in 24 hours. Please try again tomorrow, or share the class code instead.`
+							: `You can send ${remaining} more invitation${remaining === 1 ? '' : 's'} today (the limit is ${MAX_INVITATIONS_PER_DAY} in 24 hours). Remove some addresses, or share the class code instead.`
+				});
+			}
+		}
+
+		if (emailsToSend.length > 0) {
+			const sentAt = new Date(nowMs).toISOString();
+			const expiresAt = new Date(nowMs + INVITATION_LIFETIME_MS).toISOString();
 			const { error: upsertError } = await supabase.from('class_invitations').upsert(
 				emailsToSend.map((email) => ({
 					class_id: classId,
 					email,
 					status: 'pending',
+					// Refreshed on every send: it is what the resend rule and the
+					// daily cap above measure from.
+					created_at: sentAt,
 					expires_at: expiresAt
 				})),
 				{ onConflict: 'class_id,email' }
 			);
 
 			if (upsertError) {
+				console.error('/classes/[id]/invite: failed to save invitations', upsertError);
 				failed += emailsToSend.length;
 				emailsToSend.length = 0;
 			} else {
@@ -305,7 +386,7 @@ export const actions: Actions = {
 				request.url
 			);
 			if (ctx) {
-				await sendInvitationEmails(
+				await sendInvitations(
 					ctx.resend,
 					emailsToSend.map((email) => buildInvitationEmail(ctx, email))
 				);

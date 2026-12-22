@@ -937,7 +937,7 @@
 			"američankami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"angličanka": {
 		"capitalize": true,
@@ -960,7 +960,7 @@
 			"angličankami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"had": {
 		"pl": ["hadi", "hadů", "hadům", "hady", "hadi", "hadech", "hady"],
@@ -1554,7 +1554,7 @@
 			"milionářkami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"pán": {
 		"sg": ["pán", "pána", "pánovi", "pána", "pane", "pánovi", "pánem"],
@@ -1590,7 +1590,7 @@
 			"sekretářkami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"sestřenice": {
 		"sg": [
@@ -1674,7 +1674,7 @@
 			"cyklistkami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"moderátor": {
 		"sg": [
@@ -1706,7 +1706,7 @@
 		"sg": ["hořčice", "hořčice", "hořčici", "hořčici", "hořčice", "hořčici", "hořčicí"],
 		"pl": ["hořčice", "hořčic", "hořčicím", "hořčice", "hořčice", "hořčicích", "hořčicemi"],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"technik": {
 		"sg": ["technik", "technika", "technikovi", "technika", "techniku", "technikovi", "technikem"],
@@ -1788,7 +1788,7 @@
 			"publicistkami"
 		],
 		"gender": "f",
-		"animate": true
+		"animate": false
 	},
 	"překladatel": {
 		"sg": [
@@ -1849,5 +1849,41 @@
 		"animate": false,
 		"variants_sg": { "1": ["dnu"], "2": ["dni"], "4": ["dni"], "5": ["dni"] },
 		"variants_pl": { "0": ["dni"], "1": ["dnů"], "3": ["dni"], "4": ["dni"] }
+	},
+	"filmářka": {
+		"sg": ["filmářka", "filmářky", "filmářce", "filmářku", "filmářko", "filmářce", "filmářkou"],
+		"pl": ["filmářky", "filmářek", "filmářkám", "filmářky", "filmářky", "filmářkách", "filmářkami"],
+		"gender": "f"
+	},
+	"nekuřáčka": {
+		"sg": [
+			"nekuřáčka",
+			"nekuřáčky",
+			"nekuřáčce",
+			"nekuřáčku",
+			"nekuřáčko",
+			"nekuřáčce",
+			"nekuřáčkou"
+		],
+		"pl": [
+			"nekuřáčky",
+			"nekuřáček",
+			"nekuřáčkám",
+			"nekuřáčky",
+			"nekuřáčky",
+			"nekuřáčkách",
+			"nekuřáčkami"
+		],
+		"gender": "f"
+	},
+	"zákaznice": {
+		"remove_variants_pl": [1]
+	},
+	"župan": {
+		"sg": ["župan", "županu", "županu", "župan", "župane", "županu", "županem"],
+		"pl": ["župany", "županů", "županům", "župany", "župany", "županech", "župany"],
+		"gender": "m",
+		"animate": false,
+		"variants_sg": { "5": ["županě"] }
 	}
 }
