@@ -17,7 +17,10 @@ const placements: LingofablePlacement[] = [
 	'practice-strip',
 	'resources-card',
 	'about',
-	'footer'
+	'footer',
+	'ios-summary',
+	'ios-settings',
+	'ios-today'
 ];
 
 describe('lingofableUrl', () => {
@@ -87,7 +90,10 @@ describe('Lingofable links in the app', () => {
 		'src/lib/components/LingofableStrip.svelte',
 		'src/routes/+layout.svelte',
 		'src/routes/resources/+page.svelte',
-		'src/routes/about/+page.svelte'
+		'src/routes/about/+page.svelte',
+		'mobile/src/app/components/StoryCard.svelte',
+		'mobile/src/routes/settings/+page.svelte',
+		'mobile/src/routes/+page.svelte'
 	].map((file) => ({ file, text: readFileSync(file, 'utf8') }));
 
 	it('are all built by lingofableUrl, not written out by hand', () => {
