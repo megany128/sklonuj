@@ -28,43 +28,56 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
 	return out;
 }
 
+export interface EmailLookup {
+	/** `userId -> email` for every id that resolved. */
+	emailById: Map<string, string>;
+	/**
+	 * Ids whose lookup request failed, so nothing is known about them. An id
+	 * in neither collection was looked up and has no email (or no account).
+	 */
+	failedIds: Set<string>;
+}
+
 /**
- * Resolve email addresses for exactly the given user ids.
- *
- * Returns a map of `userId -> email`. An id that does not exist or has no
- * email is simply absent. A failed lookup is logged (so it can be told apart
- * from "no email") and the addresses found by the other chunks are still
- * returned: one failure never aborts the batch.
+ * Look up email addresses for exactly the given user ids, keeping "the lookup
+ * failed" apart from "this user has no email". Callers that must not act on
+ * half an answer (the reminder cron marks an assignment as reminded) use
+ * `failedIds` to hold back; a failure is logged and never aborts the batch.
  *
  * `adminClient` must be a service-role client.
  */
-export async function resolveUserEmails(
+export async function lookupUserEmails(
 	adminClient: SupabaseClient,
 	ids: Iterable<string>
-): Promise<Map<string, string>> {
+): Promise<EmailLookup> {
 	const uniqueIds = Array.from(new Set(ids));
 	const emailById = new Map<string, string>();
-	if (uniqueIds.length === 0) return emailById;
+	const failedIds = new Set<string>();
+	if (uniqueIds.length === 0) return { emailById, failedIds };
 
 	const groups = chunk(uniqueIds, EMAIL_LOOKUP_CHUNK);
 	const results = await Promise.all(
-		groups.map(async (group) => {
+		groups.map(async (group): Promise<unknown[] | null> => {
 			try {
 				const { data, error } = await adminClient.rpc('emails_for_users', { p_ids: group });
 				if (error) {
 					console.error(`auth-users: emails_for_users failed for ${group.length} ids`, error);
-					return [];
+					return null;
 				}
 				const rows: unknown = data;
 				return Array.isArray(rows) ? rows : [];
 			} catch (err) {
 				console.error(`auth-users: emails_for_users threw for ${group.length} ids`, err);
-				return [];
+				return null;
 			}
 		})
 	);
 
-	for (const rows of results) {
+	results.forEach((rows, index) => {
+		if (rows === null) {
+			for (const id of groups[index]) failedIds.add(id);
+			return;
+		}
 		for (const row of rows) {
 			if (
 				isRecord(row) &&
@@ -75,6 +88,22 @@ export async function resolveUserEmails(
 				emailById.set(row.id, row.email);
 			}
 		}
-	}
-	return emailById;
+	});
+	return { emailById, failedIds };
+}
+
+/**
+ * Resolve email addresses for exactly the given user ids.
+ *
+ * Returns a map of `userId -> email`. An id that does not exist, has no
+ * email, or whose lookup failed is simply absent; use `lookupUserEmails`
+ * when a failed lookup must be told apart from a missing address.
+ *
+ * `adminClient` must be a service-role client.
+ */
+export async function resolveUserEmails(
+	adminClient: SupabaseClient,
+	ids: Iterable<string>
+): Promise<Map<string, string>> {
+	return (await lookupUserEmails(adminClient, ids)).emailById;
 }
