@@ -3,6 +3,7 @@ import { resolve } from '$app/paths';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
+import { isMissingRelationError } from '$lib/server/practice-sessions';
 import type { Actions, PageServerLoad } from './$types';
 
 interface ProfileData {
@@ -217,7 +218,21 @@ export const actions: Actions = {
 
 		if (progressError) return fail(500, { message: 'Failed to reset progress' });
 
-		// Delete practice sessions
+		// Delete the per-client counts first (migration 045): the day totals in
+		// practice_sessions are their sum, and rows left here would bring the
+		// old numbers back with the next upload. A database from before that
+		// migration has no such table, which is fine.
+		const { error: sourcesError } = await adminClient
+			.from('practice_session_sources')
+			.delete()
+			.eq('user_id', user.id);
+
+		if (sourcesError && !isMissingRelationError(sourcesError)) {
+			return fail(500, { message: 'Failed to delete practice sessions' });
+		}
+
+		// Delete practice sessions (a trigger clears any per-client rows an
+		// upload slipped in since the delete above)
 		const { error: sessionsError } = await adminClient
 			.from('practice_sessions')
 			.delete()
