@@ -6,6 +6,9 @@
  * This module decides when. It is pure apart from the record of past
  * showings, which lives in localStorage (per device: a learner who hides the
  * card on one device may see it once on another).
+ *
+ * The same record remembers a refusal for the permanent strip under the drill
+ * (`LingofableStrip.svelte`): saying no to either one hides both.
  */
 
 /**
@@ -20,8 +23,13 @@ export interface StoryAdRecord {
 	shows: number;
 	/** Local day of the last showing (YYYY-MM-DD), or null if never shown. */
 	lastShown: string | null;
-	/** "Don't show this again", or the learner opened the story. */
+	/** The card is off for good: the learner followed a link to Lingofable, or declined. */
 	hidden: boolean;
+	/**
+	 * The learner said no: "Don't show this again" on the card, or the close
+	 * button on the strip under the drill. Hides the strip as well as the card.
+	 */
+	declined: boolean;
 }
 
 export interface StoryAdMoment {
@@ -38,7 +46,7 @@ export interface StoryAdMoment {
 	today: string;
 }
 
-const EMPTY: StoryAdRecord = { shows: 0, lastShown: null, hidden: false };
+const EMPTY: StoryAdRecord = { shows: 0, lastShown: null, hidden: false, declined: false };
 
 /**
  * Whether the card may take the next question's place. Only on a good note
@@ -74,7 +82,8 @@ export function localDay(now: Date): string {
 
 // --- The record (this device only) ---
 
-const RECORD_KEY = 'sklonuj_lingofable_ad';
+/** Also read by the script in `src/app.html` that hides a declined strip before first paint. */
+export const STORY_AD_RECORD_KEY = 'sklonuj_lingofable_ad';
 
 // What happened this page load, kept apart from storage so the card still
 // counts its showings and stays hidden when storage is blocked or full.
@@ -86,15 +95,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readStored(): StoryAdRecord {
 	try {
-		const raw = localStorage.getItem(RECORD_KEY);
+		const raw = localStorage.getItem(STORY_AD_RECORD_KEY);
 		const parsed: unknown = raw === null ? null : JSON.parse(raw);
 		if (!isRecord(parsed)) return EMPTY;
-		const { shows, lastShown, hidden } = parsed;
+		const { shows, lastShown, hidden, declined } = parsed;
 		return {
 			shows: typeof shows === 'number' && Number.isInteger(shows) && shows > 0 ? shows : 0,
 			lastShown:
 				typeof lastShown === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(lastShown) ? lastShown : null,
-			hidden: hidden === true
+			// A refusal always hides the card too.
+			hidden: hidden === true || declined === true,
+			declined: declined === true
 		};
 	} catch {
 		return EMPTY;
@@ -107,14 +118,15 @@ export function loadStoryAdRecord(): StoryAdRecord {
 	return {
 		shows: Math.max(stored.shows, thisLoad.shows),
 		lastShown: days.length === 0 ? null : days.reduce((a, b) => (a > b ? a : b)),
-		hidden: stored.hidden || thisLoad.hidden
+		hidden: stored.hidden || thisLoad.hidden,
+		declined: stored.declined || thisLoad.declined
 	};
 }
 
 function save(record: StoryAdRecord): void {
 	thisLoad = record;
 	try {
-		localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+		localStorage.setItem(STORY_AD_RECORD_KEY, JSON.stringify(record));
 	} catch {
 		// Private mode or a full quota: remembered for this page load only.
 	}
@@ -126,9 +138,20 @@ export function recordStoryAdShown(today: string): void {
 	save({ ...record, shows: record.shows + 1, lastShown: today });
 }
 
-/** Stop showing the card on this device. */
+/**
+ * Stop showing the card on this device: the learner followed a link to
+ * Lingofable. The strip under the drill stays.
+ */
 export function hideStoryAd(): void {
 	save({ ...loadStoryAdRecord(), hidden: true });
+}
+
+/**
+ * The learner said no, on the card or on the strip: neither is shown on this
+ * device again.
+ */
+export function declineLingofable(): void {
+	save({ ...loadStoryAdRecord(), hidden: true, declined: true });
 }
 
 /** Forget this page load's record. For tests. */

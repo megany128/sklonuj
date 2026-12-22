@@ -23,6 +23,19 @@
 			gtag('js', new Date());
 			gtag('config', 'G-QHX5Z0NG69');
 		</script>
+		<script>
+			// A learner who said no to Lingofable: hide its strip before the first
+			// paint. The page is rendered without this device's storage, so the strip
+			// is in the HTML until the app wakes up. The record is engine/story-ad.ts's.
+			try {
+				var lingofableAd = JSON.parse(localStorage.getItem('sklonuj_lingofable_ad') || 'null');
+				if (lingofableAd && lingofableAd.declined === true) {
+					document.documentElement.classList.add('lingofable-declined');
+				}
+			} catch (e) {
+				// Storage blocked or a damaged record: the app decides once it has loaded.
+			}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

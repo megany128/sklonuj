@@ -18,7 +18,12 @@
 import type { Difficulty } from '$lib/types';
 
 /** Where on Skloňuj the link sits. One fixed value per placement. */
-export type LingofablePlacement = 'drill-card' | 'resources-card' | 'about';
+export type LingofablePlacement =
+	| 'drill-card'
+	| 'practice-strip'
+	| 'resources-card'
+	| 'about'
+	| 'footer';
 
 /** The pages on Lingofable a link may land on (never `/auth/…`). */
 export type LingofablePath =

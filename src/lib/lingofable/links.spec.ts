@@ -12,7 +12,13 @@ import { LINGOFABLE_STORIES } from './stories';
 // What Lingofable accepts in a label; it drops any other.
 const LABEL = /^[A-Za-z0-9 _.~+:|/-]{1,100}$/;
 
-const placements: LingofablePlacement[] = ['drill-card', 'resources-card', 'about'];
+const placements: LingofablePlacement[] = [
+	'drill-card',
+	'practice-strip',
+	'resources-card',
+	'about',
+	'footer'
+];
 
 describe('lingofableUrl', () => {
 	it('builds the link Lingofable counts', () => {
@@ -78,6 +84,8 @@ describe('lingofableUrl', () => {
 describe('Lingofable links in the app', () => {
 	const sources = [
 		'src/lib/components/LingofableStoryCard.svelte',
+		'src/lib/components/LingofableStrip.svelte',
+		'src/routes/+layout.svelte',
 		'src/routes/resources/+page.svelte',
 		'src/routes/about/+page.svelte'
 	].map((file) => ({ file, text: readFileSync(file, 'utf8') }));
