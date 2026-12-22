@@ -51,7 +51,11 @@ scripts/.venv-tts/
 static/audio/cs/
 static/audio/.uploaded-index.json
 
-# Playwright
+# Vitest browser-mode (Playwright) output
 test-results/
+
+# Supabase CLI scratch state
+supabase/.temp/
+
 # Python bytecode from pipeline scripts
 __pycache__/

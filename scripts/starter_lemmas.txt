@@ -3068,3 +3068,10 @@ krejčí
 mateřská
 nemocenská
 rodičovská
+čumák
+kalhotky
+punčocháče
+pyžamo
+slipy
+trenýrky
+župan

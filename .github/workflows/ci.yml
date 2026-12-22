@@ -11,6 +11,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that PR's older run. Runs on main (push
+# or manual) get a group of their own per commit, so they are never cancelled:
+# they are the ones that deploy.
+concurrency:
+  group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     # Pinned: Playwright cannot install Chromium on ubuntu-latest (26.04) yet.
@@ -19,9 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # pnpm's version comes from "packageManager" in package.json.
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - uses: actions/setup-node@v4
         with:
@@ -38,9 +44,29 @@ jobs:
         env:
           PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY || 'placeholder' }}
 
+      - name: Type check scripts
+        run: pnpm check:scripts
+        env:
+          PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY || 'placeholder' }}
+
       # The `client` vitest project runs component tests in headless Chromium.
+      # The browser download is cached; the Playwright version is pinned by the
+      # lockfile, so that is the key. The OS libraries are not in the cache and
+      # are installed either way.
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install --with-deps chromium
+
+      - name: Install Playwright OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
 
       - name: Unit tests
         run: pnpm test
@@ -83,9 +109,8 @@ jobs:
           name: cloudflare-build
           path: .svelte-kit
 
+      # pnpm's version comes from "packageManager" in package.json.
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - uses: actions/setup-node@v4
         with:

@@ -26,7 +26,12 @@ const REPO_ROOT = join(__dirname, '..');
 const OUT_FILE = join(REPO_ROOT, 'src/lib/data/lemma_blocks.json');
 
 type TemplateType = 'sentence' | 'adjective' | 'pronoun';
-const TEMPLATE_TYPES = new Set<string>(['sentence', 'adjective', 'pronoun']);
+const TEMPLATE_TYPE_LIST: TemplateType[] = ['sentence', 'adjective', 'pronoun'];
+const TEMPLATE_TYPES = new Set<string>(TEMPLATE_TYPE_LIST);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null;
+}
 
 function isTemplateType(value: unknown): value is TemplateType {
 	return typeof value === 'string' && TEMPLATE_TYPES.has(value);
@@ -40,17 +45,17 @@ interface BlockRow {
 }
 
 function parseRow(raw: unknown): BlockRow | null {
-	if (typeof raw !== 'object' || raw === null) return null;
-	const r = raw as Record<string, unknown>;
-	if (typeof r.template_id !== 'string') return null;
-	if (!isTemplateType(r.template_type)) return null;
-	if (typeof r.lemma !== 'string') return null;
-	if (typeof r.reviewer_id !== 'string') return null;
+	if (!isRecord(raw)) return null;
+	const { template_id, template_type, lemma, reviewer_id } = raw;
+	if (typeof template_id !== 'string') return null;
+	if (!isTemplateType(template_type)) return null;
+	if (typeof lemma !== 'string') return null;
+	if (typeof reviewer_id !== 'string') return null;
 	return {
-		templateId: r.template_id,
-		templateType: r.template_type,
-		lemma: r.lemma,
-		reviewerId: r.reviewer_id
+		templateId: template_id,
+		templateType: template_type,
+		lemma,
+		reviewerId: reviewer_id
 	};
 }
 
@@ -92,9 +97,7 @@ async function main(): Promise<void> {
 	const currentAdminIds = new Set<string>();
 	if (Array.isArray(adminProfiles)) {
 		for (const raw of adminProfiles) {
-			if (typeof raw !== 'object' || raw === null) continue;
-			const r = raw as Record<string, unknown>;
-			if (typeof r.id === 'string') currentAdminIds.add(r.id);
+			if (isRecord(raw) && typeof raw.id === 'string') currentAdminIds.add(raw.id);
 		}
 	}
 
@@ -130,7 +133,7 @@ async function main(): Promise<void> {
 		}
 	}
 
-	for (const type of ['sentence', 'adjective', 'pronoun'] as const) {
+	for (const type of TEMPLATE_TYPE_LIST) {
 		const bucket: Record<string, string[]> = {};
 		for (const [templateId, lemmaSet] of seen[type]) {
 			bucket[templateId] = [...lemmaSet].sort((a, b) => a.localeCompare(b));

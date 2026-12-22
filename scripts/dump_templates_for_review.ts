@@ -41,6 +41,15 @@ const CASE_LABEL: Record<Case, string> = {
 	ins: 'Instrumental'
 };
 const CASE_ORDER: Case[] = ['nom', 'gen', 'dat', 'acc', 'voc', 'loc', 'ins'];
+
+function isCase(value: string): value is Case {
+	return value in CASE_LABEL;
+}
+
+/** Position in CASE_ORDER; anything that is not a case sorts first, as before. */
+function caseRank(value: string): number {
+	return isCase(value) ? CASE_ORDER.indexOf(value) : -1;
+}
 const DIFFICULTY_ORDER = ['A1', 'A2', 'B1', 'B2'];
 
 /**
@@ -69,7 +78,7 @@ function sortGroupKeys(keys: Iterable<string>): string[] {
 	return [...keys].sort((a, b) => {
 		const [caseA, diffA] = a.split('/');
 		const [caseB, diffB] = b.split('/');
-		const ci = CASE_ORDER.indexOf(caseA as Case) - CASE_ORDER.indexOf(caseB as Case);
+		const ci = caseRank(caseA) - caseRank(caseB);
 		if (ci !== 0) return ci;
 		return DIFFICULTY_ORDER.indexOf(diffA) - DIFFICULTY_ORDER.indexOf(diffB);
 	});
@@ -103,7 +112,7 @@ function renderSection(title: string, templates: RenderedTemplate[]): string {
 	for (const key of sortGroupKeys(groups.keys())) {
 		const [caseName, diff] = key.split('/');
 		const items = groups.get(key) ?? [];
-		const label = CASE_LABEL[caseName as Case] ?? caseName;
+		const label = isCase(caseName) ? CASE_LABEL[caseName] : caseName;
 		lines.push(`## ${label} · ${diff} (${items.length})`, '');
 		for (const t of items) {
 			lines.push(`- [ ] **${t.id}**`);

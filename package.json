@@ -4,6 +4,10 @@
 	"license": "PolyForm-Noncommercial-1.0.0",
 	"version": "0.0.1",
 	"type": "module",
+	"packageManager": "pnpm@10.23.0",
+	"engines": {
+		"node": ">=22"
+	},
 	"scripts": {
 		"dev": "vite dev",
 		"build": "vite build",
@@ -11,9 +15,9 @@
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"check:scripts": "svelte-kit sync && tsc -p scripts/tsconfig.json",
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
-		"format:check": "prettier --check .",
 		"test:unit": "vitest",
 		"test": "vitest --run",
 		"tts:generate": "python3 scripts/generate_tts.py",
