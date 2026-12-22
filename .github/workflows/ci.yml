@@ -44,6 +44,11 @@ jobs:
         env:
           PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY || 'placeholder' }}
 
+      # The iOS app in mobile/ is a second SvelteKit project. This also writes
+      # mobile/.svelte-kit/tsconfig.json, which its specs need to load.
+      - name: Type check the iOS app
+        run: pnpm mobile:check
+
       - name: Type check scripts
         run: pnpm check:scripts
         env:

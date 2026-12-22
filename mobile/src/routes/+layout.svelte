@@ -4,7 +4,7 @@
 	import { App } from '@capacitor/app';
 	import { Keyboard } from '@capacitor/keyboard';
 	import { LocalNotifications } from '@capacitor/local-notifications';
-	import { goto } from '$app/navigation';
+	import { goto, onNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { get } from 'svelte/store';
@@ -14,6 +14,7 @@
 	import { claimLaunch, opensOnCard } from '$mobile/launch';
 	import { cameFromIntro } from '$mobile/intro';
 	import { track } from '$mobile/analytics';
+	import { screenMove } from '$mobile/screen-motion';
 	import { isNative } from '$mobile/native';
 	import { backupStorage } from '$mobile/persist';
 	import { syncReminders } from '$mobile/reminders';
@@ -36,6 +37,31 @@
 	}
 
 	let leftAt = 0;
+
+	// One screen slides over the other (see app.css): the browser snapshots
+	// the old screen, so both are on the compositor while they move.
+	onNavigate((navigation) => {
+		const from = navigation.from?.url.pathname;
+		const to = navigation.to?.url.pathname;
+		if (from === undefined || to === undefined || from === to) return;
+		if (!('startViewTransition' in document)) return;
+		document.documentElement.dataset.screenMove = screenMove(from, to);
+		return new Promise((resolve) => {
+			// The browser runs the callback on its next frame. With no frame
+			// coming (the app is in the background, as when a reminder opens
+			// it), the navigation must not wait for one.
+			const unblock = setTimeout(resolve, 200);
+			const transition = document.startViewTransition(async () => {
+				clearTimeout(unblock);
+				resolve();
+				await navigation.complete;
+			});
+			// A skipped transition (hidden app, or a second tap) is not an error:
+			// the screen has changed either way.
+			transition.ready.catch(() => {});
+			transition.finished.catch(() => {});
+		});
+	});
 
 	onMount(() => {
 		// Today claims the launch when it is the first screen; any other first
