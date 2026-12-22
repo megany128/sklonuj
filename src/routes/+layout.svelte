@@ -35,6 +35,7 @@
 	import '../app.css';
 	import { initPostHog } from '$lib/posthog';
 	import posthog from '$lib/posthog';
+	import { lingofableUrl } from '$lib/lingofable/links';
 	import DisplayNamePromptModal from '$lib/components/ui/DisplayNamePromptModal.svelte';
 
 	let { children } = $props();
@@ -534,6 +535,19 @@
 			>
 		</div>
 		<div class="mt-1.5 font-medium">Skloňuj</div>
+		<div class="mt-1.5">
+			From the same maker:
+			<!-- eslint-disable svelte/no-navigation-without-resolve -- an external link, built by lingofableUrl -->
+			<a
+				href={lingofableUrl('/czech-stories', 'footer')}
+				target="_blank"
+				rel="noopener"
+				onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'footer' })}
+				class="underline underline-offset-2 transition-colors hover:text-text-default"
+				>Lingofable, stories in Czech</a
+			>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+		</div>
 	</footer>
 </div>
 

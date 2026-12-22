@@ -5,6 +5,7 @@ import type { Difficulty } from '$lib/types';
 import {
 	STORY_AD_MAX_SHOWS,
 	STORY_AD_MIN_ANSWERS,
+	declineLingofable,
 	hideStoryAd,
 	loadStoryAdRecord,
 	localDay,
@@ -16,7 +17,7 @@ import {
 	type StoryAdRecord
 } from './story-ad';
 
-const fresh: StoryAdRecord = { shows: 0, lastShown: null, hidden: false };
+const fresh: StoryAdRecord = { shows: 0, lastShown: null, hidden: false, declined: false };
 const goodMoment: StoryAdMoment = {
 	sessionAnswers: STORY_AD_MIN_ANSWERS,
 	afterCorrectAnswer: true,
@@ -44,21 +45,21 @@ describe('shouldShowStoryAd', () => {
 	});
 
 	it('shows once a day at most', () => {
-		const shownToday: StoryAdRecord = { shows: 1, lastShown: '2026-12-14', hidden: false };
+		const shownToday: StoryAdRecord = { ...fresh, shows: 1, lastShown: '2026-12-14' };
 		expect(shouldShowStoryAd(shownToday, goodMoment)).toBe(false);
 		expect(shouldShowStoryAd(shownToday, { ...goodMoment, today: '2026-12-15' })).toBe(true);
 	});
 
 	it('does not show on a day before the last showing (a clock set back)', () => {
-		const record: StoryAdRecord = { shows: 1, lastShown: '2026-12-20', hidden: false };
+		const record: StoryAdRecord = { ...fresh, shows: 1, lastShown: '2026-12-20' };
 		expect(shouldShowStoryAd(record, goodMoment)).toBe(false);
 	});
 
 	it('stops after its last showing', () => {
 		const record: StoryAdRecord = {
+			...fresh,
 			shows: STORY_AD_MAX_SHOWS,
-			lastShown: '2026-12-01',
-			hidden: false
+			lastShown: '2026-12-01'
 		};
 		expect(shouldShowStoryAd(record, goodMoment)).toBe(false);
 	});
@@ -88,13 +89,41 @@ describe('the story ad record', () => {
 	it('counts showings and remembers the day', () => {
 		recordStoryAdShown('2026-12-14');
 		recordStoryAdShown('2026-12-15');
-		expect(loadStoryAdRecord()).toEqual({ shows: 2, lastShown: '2026-12-15', hidden: false });
+		expect(loadStoryAdRecord()).toEqual({
+			shows: 2,
+			lastShown: '2026-12-15',
+			hidden: false,
+			declined: false
+		});
 	});
 
 	it('keeps a dismissal across page loads', () => {
 		hideStoryAd();
 		resetStoryAdMemory();
 		expect(loadStoryAdRecord().hidden).toBe(true);
+	});
+
+	it('following a link hides the card but leaves the strip', () => {
+		hideStoryAd();
+		resetStoryAdMemory();
+		expect(loadStoryAdRecord()).toMatchObject({ hidden: true, declined: false });
+	});
+
+	it('a refusal hides the card and the strip, across page loads', () => {
+		recordStoryAdShown('2026-12-14');
+		declineLingofable();
+		resetStoryAdMemory();
+		expect(loadStoryAdRecord()).toEqual({
+			shows: 1,
+			lastShown: '2026-12-14',
+			hidden: true,
+			declined: true
+		});
+	});
+
+	it('reads a stored refusal as hiding the card too', () => {
+		store.set('sklonuj_lingofable_ad', JSON.stringify({ shows: 0, declined: true }));
+		expect(loadStoryAdRecord()).toMatchObject({ hidden: true, declined: true });
 	});
 
 	it('still remembers within a page load when storage is blocked', () => {
@@ -108,7 +137,12 @@ describe('the story ad record', () => {
 		});
 		recordStoryAdShown('2026-12-14');
 		hideStoryAd();
-		expect(loadStoryAdRecord()).toEqual({ shows: 1, lastShown: '2026-12-14', hidden: true });
+		expect(loadStoryAdRecord()).toEqual({
+			shows: 1,
+			lastShown: '2026-12-14',
+			hidden: true,
+			declined: false
+		});
 	});
 
 	it('ignores a damaged record field by field', () => {
@@ -116,7 +150,12 @@ describe('the story ad record', () => {
 			'sklonuj_lingofable_ad',
 			JSON.stringify({ shows: 'lots', lastShown: 7, hidden: true })
 		);
-		expect(loadStoryAdRecord()).toEqual({ shows: 0, lastShown: null, hidden: true });
+		expect(loadStoryAdRecord()).toEqual({
+			shows: 0,
+			lastShown: null,
+			hidden: true,
+			declined: false
+		});
 		store.set('sklonuj_lingofable_ad', 'not json');
 		expect(loadStoryAdRecord()).toEqual(fresh);
 	});

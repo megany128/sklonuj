@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+	import '$lib/lingofable/theme.css';
 	import leafRead from '$lib/lingofable/leaf-read.webp';
 	import { lingofableBrowseUrl } from '$lib/lingofable/links';
 	import { bareWord, type LingofableStory, type StoryWord } from '$lib/lingofable/stories';
@@ -67,7 +68,7 @@
 {/snippet}
 
 <section
-	class="lf drill-fade-enter w-full rounded-[24px] border-2 p-5 sm:rounded-[40px] sm:p-8"
+	class="lf lf-theme drill-fade-enter w-full rounded-[24px] border-2 p-5 sm:rounded-[40px] sm:p-8"
 	aria-labelledby="lingofable-card-title"
 	data-testid="lingofable-story-card"
 >
@@ -164,31 +165,10 @@
 </section>
 
 <style>
-	/* Lingofable's own tokens (its web app is light only; the dark set is ours). */
+	/* Colours come from Lingofable's tokens in $lib/lingofable/theme.css. */
 	.lf {
-		--lf-paper: #f6f1ea;
-		--lf-panel: #ffffff;
-		--lf-tan: #e9ddc9;
-		--lf-tan-edge: #cbb48d;
-		--lf-ink: #413636;
-		/* Darker than Lingofable's dim grey (#777676), which is too faint on cream. */
-		--lf-soft: #625957;
-		--lf-brown: #764f27;
-		--lf-brown-edge: #553718;
-		--lf-on-brown: #ffffff;
 		background-color: var(--lf-paper);
 		border-color: var(--lf-tan);
-	}
-	:global(.dark) .lf {
-		--lf-paper: #2a211a;
-		--lf-panel: #201913;
-		--lf-tan: #4a3a2a;
-		--lf-tan-edge: #6b563f;
-		--lf-ink: #f2e9da;
-		--lf-soft: #c2b5a3;
-		--lf-brown: #d9b98c;
-		--lf-brown-edge: #a98557;
-		--lf-on-brown: #2a211a;
 	}
 
 	.lf-serif {

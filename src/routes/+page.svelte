@@ -24,7 +24,7 @@
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import Confetti from '$lib/components/ui/Confetti.svelte';
 	import { slide, fly, fade, scale } from 'svelte/transition';
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import { afterNavigate, goto, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -193,8 +193,10 @@
 	import MultiStepCard from '$lib/components/MultiStepCard.svelte';
 	import LearningCard from '$lib/components/LearningCard.svelte';
 	import LingofableStoryCard from '$lib/components/LingofableStoryCard.svelte';
+	import LingofableStrip from '$lib/components/LingofableStrip.svelte';
 	import { storyForShowing, type LingofableStory } from '$lib/lingofable/stories';
 	import {
+		declineLingofable,
 		hideStoryAd,
 		loadStoryAdRecord,
 		localDay,
@@ -3656,7 +3658,11 @@
 		if (story === null) return;
 		storyAd = null;
 		if (storyAdDebug === null) {
-			if (action !== 'keep') hideStoryAd();
+			if (action === 'open') hideStoryAd();
+			if (action === 'never') {
+				declineLingofable();
+				lingofableDeclined = true;
+			}
 			posthog.capture(action === 'open' ? 'lingofable_ad_clicked' : 'lingofable_ad_dismissed', {
 				...drillAnalyticsProps(),
 				placement: 'drill-card',
@@ -3668,6 +3674,36 @@
 		heldPrompt = null;
 		// Lingofable opens in a new tab: no prompt read out behind it.
 		if (prompt !== null && action !== 'open') autoPlayPrompt(prompt);
+	}
+
+	/**
+	 * The strip under the drill, Lingofable's permanent placement. Hidden once
+	 * the learner says no, here or on the card; read after mount, because the
+	 * answer is in this device's storage and the page is rendered without it.
+	 */
+	let lingofableDeclined = $state(false);
+	onMount(() => {
+		lingofableDeclined = loadStoryAdRecord().declined;
+	});
+
+	/** The learner followed the strip's link: the card need not interrupt them later. */
+	function openLingofableStrip(): void {
+		hideStoryAd();
+		posthog.capture('lingofable_ad_clicked', {
+			...drillAnalyticsProps(),
+			placement: 'practice-strip'
+		});
+	}
+
+	/** The strip's close button: no Lingofable on this device again, strip or card. */
+	function closeLingofableStrip(): void {
+		declineLingofable();
+		lingofableDeclined = true;
+		posthog.capture('lingofable_ad_dismissed', {
+			...drillAnalyticsProps(),
+			placement: 'practice-strip',
+			action: 'never'
+		});
 	}
 
 	/** The first tap on a word in the story card, once per showing. */
@@ -6233,6 +6269,18 @@
 		{#if sessionCount > 0}
 			<div class="mt-6 text-center text-xs text-darker-subtitle">
 				{Math.round($displayTotal)} completed &middot; {Math.round($displayPct)}% accuracy
+			</div>
+		{/if}
+
+		<!-- Lingofable's permanent line. Never during an assignment; kept in place
+		     but unseen while the story card is up, so nothing below it moves. -->
+		{#if !lingofableDeclined && assignmentId === null && assignmentInfo === null}
+			<div class="mt-6" class:invisible={storyAd !== null}>
+				<LingofableStrip
+					level={currentLevel}
+					onOpen={openLingofableStrip}
+					onClose={closeLingofableStrip}
+				/>
 			</div>
 		{/if}
 
