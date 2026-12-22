@@ -28,6 +28,14 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
 	return out;
 }
 
+/** The one call the lookup makes; a service-role `SupabaseClient` satisfies it. */
+export interface EmailLookupClient {
+	rpc(
+		fn: 'emails_for_users',
+		args: { p_ids: string[] }
+	): PromiseLike<{ data: unknown; error: unknown }>;
+}
+
 export interface EmailLookup {
 	/** `userId -> email` for every id that resolved. */
 	emailById: Map<string, string>;
@@ -47,7 +55,7 @@ export interface EmailLookup {
  * `adminClient` must be a service-role client.
  */
 export async function lookupUserEmails(
-	adminClient: SupabaseClient,
+	adminClient: EmailLookupClient,
 	ids: Iterable<string>
 ): Promise<EmailLookup> {
 	const uniqueIds = Array.from(new Set(ids));
