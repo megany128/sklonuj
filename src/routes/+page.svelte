@@ -107,10 +107,12 @@
 	} from '$lib/engine/progress';
 	import { hasMasteryCelebrated, markMasteryCelebrated } from '$lib/engine/mastery-celebrations';
 	import {
+		markAccountHoldsLocalProgress,
 		onBeforeSignOut,
 		onLocalUserStateCleared,
 		progressFromSavedRow,
-		reconcileProgressOnLoad
+		reconcileProgressOnLoad,
+		trackPendingSync
 	} from '$lib/components/local-user-state';
 	import {
 		adjectiveCellsByCase,
@@ -327,7 +329,8 @@
 		const body = JSON.stringify(payload);
 		// keepalive lets the request complete through navigation and unload
 		// so the server doesn't see the connection get aborted mid-flight.
-		fetch('/api/sync', {
+		const syncedUserId = user.id;
+		const request = fetch('/api/sync', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			keepalive: fitsKeepalive(body),
@@ -335,6 +338,7 @@
 		})
 			.then(async (res) => {
 				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+				if (sentProgress) markAccountHoldsLocalProgress(syncedUserId);
 				if (deckJson === null) return;
 				// A failed deck merge doesn't fail the sync, so only the
 				// server's word that it stored them retires these totals.
@@ -348,6 +352,8 @@
 				progressDirty ||= sentProgress;
 				sessionDirty ||= sentSession && todayDate === sessionDate;
 			});
+		// Pages that read what this writes (the profile) wait for it.
+		trackPendingSync(request);
 	}
 
 	/** Forget what was queued: it was built from data that is no longer this user's. */
@@ -488,7 +494,11 @@
 		const before = {
 			attempted: todayAttempted,
 			correct: todayCorrect,
-			caseScores: todayCaseScores
+			// Entries are copied: recording an answer updates them in place, and
+			// this must stay what the counters were when the request left.
+			caseScores: Object.fromEntries(
+				Object.entries(todayCaseScores).map(([key, score]) => [key, { ...score }])
+			)
 		};
 		// Load via server API to avoid browser client auth issues
 		fetch('/api/sync')

@@ -138,12 +138,20 @@ function hasNoScores(p: Progress): boolean {
  * undid whatever another device had deliberately lowered: a level moved down
  * came back up, and "Reset progress" was refilled from this device's copy.
  * Here the account decides the level, and an account with no scores at all
- * (just reset) is taken as it is. Otherwise each score keeps the copy with
- * more attempts, so answers this device has not uploaded yet survive, and
- * the schedule is merged per cell, latest attempt first.
+ * is taken as it is when it has held this device's progress before
+ * (`accountHasHeldLocal`, the default): the row was reset elsewhere. When it
+ * never has, the empty row is just a new account whose first answers were
+ * never uploaded (offline, failed sync), and the local copy stands. Otherwise
+ * each score keeps the copy with more attempts, so answers this device has
+ * not uploaded yet survive, and the schedule is merged per cell, latest
+ * attempt first.
  */
-export function reconcileReturningUser(local: Progress, server: Progress): Progress {
-	if (hasNoScores(server)) return server;
+export function reconcileReturningUser(
+	local: Progress,
+	server: Progress,
+	opts: { accountHasHeldLocal: boolean } = { accountHasHeldLocal: true }
+): Progress {
+	if (hasNoScores(server)) return opts.accountHasHeldLocal ? server : local;
 	return {
 		level: server.level,
 		caseScores: moreAttempted(local.caseScores, server.caseScores),

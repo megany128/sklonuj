@@ -64,6 +64,53 @@ export function localDataOwner(): string | null {
 	}
 }
 
+/**
+ * Set once the account is known to hold this device's progress (a sync was
+ * accepted, or the account's row already had scores). Until then an empty
+ * account row is a new account, not a reset, and must not replace answers
+ * that were never uploaded.
+ */
+const ACCOUNT_HELD_KEY = 'sklonuj_progress_account_held';
+
+export function markAccountHoldsLocalProgress(userId: string): void {
+	try {
+		localStorage.setItem(ACCOUNT_HELD_KEY, userId);
+	} catch {
+		// localStorage may be unavailable
+	}
+}
+
+function accountHasHeldLocalProgress(userId: string): boolean {
+	try {
+		return localStorage.getItem(ACCOUNT_HELD_KEY) === userId;
+	} catch {
+		return false;
+	}
+}
+
+function hasScores(p: Progress): boolean {
+	return (
+		Object.keys(p.caseScores).length > 0 ||
+		Object.keys(p.paradigmScores ?? {}).length > 0 ||
+		Object.keys(p.lemmaScores ?? {}).length > 0
+	);
+}
+
+/** The newest /api/sync request still in flight, for pages that read what it writes. */
+let pendingSync: Promise<void> | null = null;
+
+export function trackPendingSync(request: Promise<void>): void {
+	pendingSync = request;
+	void request.finally(() => {
+		if (pendingSync === request) pendingSync = null;
+	});
+}
+
+/** A promise for the sync in flight right now, or null when there is none. */
+export function syncInFlight(): Promise<void> | null {
+	return pendingSync;
+}
+
 function stampLocalDataOwner(userId: string): void {
 	try {
 		localStorage.setItem(STORAGE_USER_KEY, userId);
@@ -122,6 +169,7 @@ export function clearLocalUserState(): void {
 	clearLocalExtras();
 	try {
 		localStorage.removeItem(STORAGE_USER_KEY);
+		localStorage.removeItem(ACCOUNT_HELD_KEY);
 	} catch {
 		// localStorage may be unavailable
 	}
@@ -187,9 +235,15 @@ export function reconcileProgressForUser(
 		const local = stored && hasAnyProgress(stored) ? stored : null;
 		if (local === null) result = server;
 		else if (server === null) result = local;
-		else if (owner === userId) result = reconcileReturningUser(local, server);
-		else result = mergeProgress(local, server);
+		else if (owner === userId) {
+			result = reconcileReturningUser(local, server, {
+				accountHasHeldLocal: accountHasHeldLocalProgress(userId)
+			});
+		} else result = mergeProgress(local, server);
 	}
+	// An account row with scores has, from here on, everything this device
+	// keeps (the reconcile above folded the two together).
+	if (server !== null && hasScores(server)) markAccountHoldsLocalProgress(userId);
 
 	if (result === null) {
 		// Nothing on either side that may be kept.

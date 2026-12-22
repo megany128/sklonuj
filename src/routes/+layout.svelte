@@ -10,6 +10,7 @@
 	import {
 		clearLocalUserState,
 		localDataOwner,
+		markAccountHoldsLocalProgress,
 		progressFromSavedRow,
 		reconcileProgressForUser,
 		reconcileProgressOnLoad
@@ -279,6 +280,8 @@
 					.upsert({ user_id: userId, ...row }, { onConflict: 'user_id' });
 		if (error) {
 			console.error('Failed to save reconciled progress; the next sync sends it again:', error);
+		} else {
+			markAccountHoldsLocalProgress(userId);
 		}
 		// The cells go through the locked per-cell merge like every other write
 		// of the schedule, never a wholesale column write.

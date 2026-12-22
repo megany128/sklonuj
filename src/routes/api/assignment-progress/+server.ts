@@ -373,7 +373,7 @@ async function notifyTeacherIfAllCompleted(
 	// No row: another request claimed it first.
 	if (!isRecord(claimed)) return;
 
-	const sent = await sendAllCompletedEmail(mailer.resend, {
+	const email = {
 		fromAddress: mailer.fromAddress,
 		teacherEmail,
 		siteOrigin,
@@ -383,7 +383,13 @@ async function notifyTeacherIfAllCompleted(
 		assignmentTitle: assignment.title,
 		studentCount: studentIds.length,
 		avgAccuracy
-	});
+	};
+	// This runs once, when the last student finishes, so a failed send is
+	// tried again here; nothing later would retry it. The wrap-up email after
+	// the due date still reports the class if both attempts fail.
+	const sent =
+		(await sendAllCompletedEmail(mailer.resend, email)) ||
+		(await sendAllCompletedEmail(mailer.resend, email));
 
 	if (!sent) {
 		await releaseNotificationClaim(adminClient, assignmentId);

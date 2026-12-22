@@ -298,6 +298,16 @@ describe('reconcileReturningUser', () => {
 		expect(reconcileReturningUser(local, server)).toBe(server);
 	});
 
+	it('keeps the device copy when the empty account has never held it', () => {
+		// A new account's row starts empty; answers given before any sync
+		// reached it (offline, failed request) are not a reset to honour.
+		const local = emptyProgress({
+			caseScores: { gen_sg: { attempts: 4, correct: 3 } }
+		});
+		const server = emptyProgress({ level: 'A1' });
+		expect(reconcileReturningUser(local, server, { accountHasHeldLocal: false })).toBe(local);
+	});
+
 	it('keeps, per score, the copy with more attempts', () => {
 		const local = emptyProgress({
 			caseScores: {

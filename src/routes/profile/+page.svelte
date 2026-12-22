@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import { syncInFlight } from '$lib/components/local-user-state';
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import { buildHeatmapWeeks } from '$lib/utils/dates';
@@ -909,6 +911,14 @@
 	function handleHeatmapDayLeave(): void {
 		hoveredHeatmapDay = null;
 	}
+
+	// Arriving from the drill page, its last answers may still be on their way
+	// to the server while this page's data was loaded. Reload once that sync
+	// lands; when none is in flight (the usual case) nothing is re-fetched.
+	onMount(() => {
+		const pending = syncInFlight();
+		if (pending) void pending.then(() => invalidateAll());
+	});
 </script>
 
 <svelte:head>
