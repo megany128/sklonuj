@@ -28,12 +28,13 @@ export interface FocusDef {
 	bothNumbers?: true;
 	/**
 	 * Where the topic's sentences come from. Most topics are tagged noun
-	 * sentences, with the blank on the noun. The other two put the blank on a
-	 * determiner (`engine/determiners.ts`): `determiners` (můj, tvůj, náš, váš,
-	 * ten) has its own sentences; `demonstratives` (ten, tenhle, tento) borrows
-	 * the noun sentences with a random noun written in.
+	 * sentences, with the blank on the noun. Two put the blank on a determiner
+	 * (`engine/determiners.ts`): `determiners` (můj, tvůj, náš, váš, ten) has
+	 * its own sentences; `demonstratives` (ten, tenhle, tento) borrows the noun
+	 * sentences with a random noun written in. `pronouns` asks the personal
+	 * pronoun sentences (`engine/pronoun-deck.ts`), blank on the pronoun.
 	 */
-	source?: 'determiners' | 'demonstratives';
+	source?: 'determiners' | 'demonstratives' | 'pronouns';
 }
 
 export const FOCUS_DEFS: readonly FocusDef[] = [
@@ -75,6 +76,16 @@ export const FOCUS_DEFS: readonly FocusDef[] = [
 		unlockLevel: 'A2',
 		bothNumbers: true,
 		source: 'determiners'
+	},
+	{
+		id: 'pronouns',
+		slug: 'pronouns',
+		label: 'Pronouns: mě, tě, ho',
+		blurb: 'Já, ty, on in every case, alone and after a preposition: vidím ho, čekám na něj',
+		unlockLevel: 'A2',
+		// "Number" here is the person (já or my), not a harder form of the same word.
+		bothNumbers: true,
+		source: 'pronouns'
 	}
 ];
 

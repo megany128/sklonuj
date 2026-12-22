@@ -8,9 +8,10 @@ import { GENDER_NAMES, wrongGenderMatch } from '../utils/wrong-gender';
 
 /**
  * Short cards shown in place of the next question: an intro the first time
- * a learner opens a deck or meets a case, and a rundown when they keep
- * missing the same kind of question. Kept brief on purpose: one line, a few
- * examples with the form to learn picked out.
+ * a learner opens a deck or meets a case, one for each step of a deck's
+ * intro (`deck-lessons.ts`), and a rundown when they keep missing the same
+ * kind of question. Kept brief on purpose: one line, a few examples with the
+ * form to learn picked out.
  */
 
 /** A phrase with the form to learn picked out: "v **tom** jezeře". */
@@ -20,8 +21,16 @@ export interface CardPhrase {
 	after: string;
 }
 
+/** A small table of forms: a deck step's pronouns or genders. */
+export interface CardTable {
+	/** Column headings; the first sits over the row labels. */
+	head: string[];
+	/** A null cell is a form that doesn't exist (no short locative). */
+	rows: { label: string; cells: (CardPhrase | null)[] }[];
+}
+
 export interface LearningCardModel {
-	kind: 'deck' | 'case' | 'struggle';
+	kind: 'deck' | 'step' | 'case' | 'struggle';
 	/** What the card is about, for "seen" and once-per-session bookkeeping. */
 	key: string;
 	/** Small label above the title ("New deck"). */
@@ -34,6 +43,8 @@ export interface LearningCardModel {
 	line: string;
 	/** Labelled rows (a deck's genders, directions or numbers). */
 	rows?: { label: string; phrases: CardPhrase[] }[];
+	/** The forms a step teaches, in the case colour. */
+	table?: CardTable;
 	/** Examples in a box tinted with the case colour. */
 	examples?: CardPhrase[];
 	/** How examples pick out the form: coloured bold text, or a solid chip. */
@@ -164,10 +175,29 @@ const DECK_INTROS: Record<FocusTopic, DeckIntro> = {
 			{ label: 'fem.', phrases: [p('', 'moje', ' sestra'), p('s ', 'mou', ' sestrou')] },
 			{ label: 'neut.', phrases: [p('', 'naše', ' auto'), p('v ', 'našem', ' autě')] }
 		]
+	},
+	pronouns: {
+		line: 'A pronoun changes with its case, and again after a preposition.',
+		rows: [
+			{ label: 'alone', phrases: [p('Vidím ', 'ho', '.'), p('Dám ', 'mu', ' to.')] },
+			{
+				label: 'after a preposition',
+				phrases: [p('Čekám na ', 'něj', '.'), p('Jdu k ', 'němu', '.')]
+			}
+		]
 	}
 };
 
-export function deckIntroCard(deck: FocusTopic, label: string): LearningCardModel {
+/**
+ * A deck's first card: what it is about. With `hasIntro`, the deck goes on to
+ * walk through its steps, so the card offers to skip that ("Skip intro" opens
+ * the whole deck at once).
+ */
+export function deckIntroCard(
+	deck: FocusTopic,
+	label: string,
+	hasIntro = false
+): LearningCardModel {
 	const intro = DECK_INTROS[deck];
 	return {
 		kind: 'deck',
@@ -179,7 +209,7 @@ export function deckIntroCard(deck: FocusTopic, label: string): LearningCardMode
 		note: intro.note,
 		highlight: 'text',
 		primary: 'Start',
-		secondary: 'Skip'
+		secondary: hasIntro ? 'Skip intro' : 'Skip'
 	};
 }
 

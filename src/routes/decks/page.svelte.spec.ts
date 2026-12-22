@@ -57,6 +57,10 @@ describe('Decks page', () => {
 		await expect
 			.element(page.getByTestId('deck-verbs').getByRole('link', { name: 'Start' }))
 			.toHaveAttribute('href', '/?deck=verbs');
+		// The server view is A1: the pronouns deck is listed, and says when it opens.
+		const pronouns = page.getByTestId('deck-pronouns');
+		await expect.element(pronouns).toHaveTextContent('Pronouns: mě, tě, ho');
+		await expect.element(pronouns).toHaveTextContent('Opens at A2');
 	});
 
 	it('shows saved progress and offers to continue', async () => {

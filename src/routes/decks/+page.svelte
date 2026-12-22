@@ -5,8 +5,7 @@
 	import NavBar from '$lib/components/ui/NavBar.svelte';
 	import { CASE_HEX, CASE_LABELS, type Difficulty } from '$lib/types';
 	import { progress } from '$lib/engine/progress';
-	import { loadTemplates } from '$lib/engine/drill';
-	import { determinerSentenceTemplates } from '$lib/engine/determiners';
+	import { allDeckTemplates } from '$lib/engine/deck-sources';
 	import { deckQuery, grammarDecks, paradigmDecks, sentenceCountLabel } from '$lib/engine/decks';
 	import {
 		deckAccuracy,
@@ -33,8 +32,9 @@
 		mounted = true;
 	});
 
-	// Every deck's sentences: tagged noun sentences plus the determiner deck's own.
-	const deckTemplates = [...loadTemplates(), ...determinerSentenceTemplates()];
+	// Every deck's sentences: tagged noun sentences, the determiner decks' own
+	// and the pronoun sentences.
+	const deckTemplates = allDeckTemplates();
 	let topics = $derived(grammarDecks(level, deckTemplates, deckProgress));
 	let patterns = $derived(paradigmDecks(paradigmScores));
 
@@ -47,7 +47,7 @@
 	<title>Decks — Practise One Czech Grammar Topic at a Time | Skloňuj</title>
 	<meta
 		name="description"
-		content="Czech declension decks: Kam? Kde? Odkud?, verbs that decide the case, and all 14 noun patterns. Pick one topic and practise just that."
+		content="Czech declension decks: Kam? Kde? Odkud?, verbs that decide the case, pronouns, and all 14 noun patterns. Pick one topic and practise just that."
 	/>
 	<link rel="canonical" href="https://sklonuj.com/decks" />
 	<meta
