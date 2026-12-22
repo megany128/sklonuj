@@ -40,7 +40,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
 import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
-import { chunk, resolveUserEmails } from '$lib/server/auth-users';
+import { chunk, lookupUserEmails, type EmailLookup } from '$lib/server/auth-users';
 import { escapeHtml } from '$lib/server/escape-html';
 import {
 	BatchQueryError,
@@ -51,6 +51,7 @@ import {
 	toRecordArray,
 	type KeyedEmail
 } from '../cron-helpers';
+import { planRecipients, type Recipients } from './recipients';
 import type { RequestHandler } from './$types';
 
 interface ValidAssignment {
@@ -88,17 +89,6 @@ async function fetchClassNames(
 		}
 	}
 	return nameById;
-}
-
-interface Recipients {
-	/** Addresses to remind. */
-	emails: string[];
-	/**
-	 * Students who should be reminded but whose address could not be
-	 * resolved. When this is everyone, the lookup failed rather than the
-	 * assignment having nobody to remind.
-	 */
-	unresolved: number;
 }
 
 /**
@@ -187,33 +177,32 @@ async function getRecipientsByAssignment(
 		}
 	}
 
-	// 4. Auth emails for exactly the eligible ids. The lookup leaves out ids it
-	// could not resolve, so "nobody resolved" means it failed, not that there
-	// is nobody to remind.
-	let emailById: Map<string, string>;
+	// 4. Auth emails for exactly the eligible ids. The lookup says which ids
+	// it could not ask about (a failed request, 500 ids at a time), which is
+	// not the same as a student having no address.
+	let lookup: EmailLookup;
 	try {
-		emailById = await resolveUserEmails(adminClient, eligibleIds);
+		lookup = await lookupUserEmails(adminClient, eligibleIds);
 	} catch (err: unknown) {
 		throw new BatchQueryError('auth users', err);
 	}
-	if (eligibleIds.size > 0 && emailById.size === 0) {
+	if (eligibleIds.size > 0 && lookup.failedIds.size === eligibleIds.size) {
 		throw new BatchQueryError(
 			'auth users',
-			new Error(`no email resolved for ${eligibleIds.size} students`)
+			new Error(`email lookup failed for all ${eligibleIds.size} students`)
 		);
 	}
 
 	for (const assignment of assignments) {
-		const incomplete = incompleteByAssignment.get(assignment.id) ?? [];
-		const emails: string[] = [];
-		let unresolved = 0;
-		for (const studentId of incomplete) {
-			if (!eligibleIds.has(studentId)) continue;
-			const email = emailById.get(studentId);
-			if (email) emails.push(email);
-			else unresolved++;
-		}
-		recipientsByAssignment.set(assignment.id, { emails, unresolved });
+		recipientsByAssignment.set(
+			assignment.id,
+			planRecipients(
+				incompleteByAssignment.get(assignment.id) ?? [],
+				eligibleIds,
+				lookup.emailById,
+				lookup.failedIds
+			)
+		);
 	}
 
 	return recipientsByAssignment;
@@ -352,16 +341,20 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			const className = classNameById.get(assignment.class_id);
 			if (className === undefined) continue;
 
-			const recipients = recipientsByAssignment.get(assignment.id) ?? { emails: [], unresolved: 0 };
+			const recipients = recipientsByAssignment.get(assignment.id) ?? {
+				emails: [],
+				lookupFailed: 0
+			};
 			const key = `${kind}:${assignment.id}`;
 
-			if (recipients.emails.length === 0 && recipients.unresolved > 0) {
-				// There are students to remind, but none of their addresses
-				// resolved: a lookup problem, not "no recipients". Leave the
-				// flag unset so the next run retries.
+			if (recipients.lookupFailed > 0) {
+				// Some of this assignment's students could not be looked up.
+				// Nobody is mailed and the flag stays unset, so the next run
+				// (every 6 hours, inside the same reminder window) reminds the
+				// whole class once instead of leaving those students out.
 				unresolvedAssignments++;
 				console.error(
-					`reminders: no email resolved for ${recipients.unresolved} students of assignment ${assignment.id}; will retry`
+					`reminders: email lookup failed for ${recipients.lookupFailed} students of assignment ${assignment.id}; will retry`
 				);
 				continue;
 			}
