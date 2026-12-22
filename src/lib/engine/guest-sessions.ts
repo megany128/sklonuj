@@ -1,4 +1,5 @@
-import { getTodayDateStr } from '../utils/dates';
+import { isRecord } from '../utils/is-record';
+import { practiceDate } from '../utils/practice-week';
 
 export const STORAGE_KEY = 'sklonuj_guest_sessions';
 
@@ -7,10 +8,6 @@ export interface GuestSession {
 	questionsAttempted: number;
 	questionsCorrect: number;
 	caseScores: Record<string, { attempted: number; correct: number }>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isValidSessionCaseScore(value: unknown): value is { attempted: number; correct: number } {
@@ -84,11 +81,12 @@ function saveToStorage(sessions: Record<string, GuestSession>): void {
 
 /**
  * Increment today's guest session counters. Mirrors the per-day shape of
- * `practice_sessions` so the same data can be uploaded after sign-up.
+ * `practice_sessions`, practice day included, so the same data can be
+ * uploaded after sign-up and lands on the day a signed-in session would.
  */
 export function recordGuestSessionActivity(correct: boolean, caseKey?: string): void {
 	if (typeof window === 'undefined') return;
-	const today = getTodayDateStr();
+	const today = practiceDate();
 	const sessions = loadFromStorage();
 	const existing: GuestSession = sessions[today] ?? {
 		sessionDate: today,
@@ -118,9 +116,9 @@ export function recordGuestSessionActivity(correct: boolean, caseKey?: string): 
 	saveToStorage(sessions);
 }
 
-/** Today's guest session (effective date, see `getTodayDateStr`), or null if none yet. */
+/** Today's guest session (the practice day, see `practiceDate`), or null if none yet. */
 export function getTodayGuestSession(): GuestSession | null {
-	return loadFromStorage()[getTodayDateStr()] ?? null;
+	return loadFromStorage()[practiceDate()] ?? null;
 }
 
 /** Return all guest sessions sorted by date ascending. */

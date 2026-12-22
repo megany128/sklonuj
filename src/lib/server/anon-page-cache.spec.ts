@@ -45,6 +45,33 @@ describe('anonPageKey', () => {
 		expect(anonPageKey(new Request(HOME, { method: 'POST' }))).toBeNull();
 	});
 
+	it('shares one entry between links that differ only in tracking parameters', () => {
+		for (const query of [
+			'?utm_source=newsletter&utm_medium=email&utm_campaign=spring',
+			'?fbclid=IwAR0abc',
+			'?gclid=Cj0abc',
+			'?ref=producthunt',
+			'?UTM_Source=x&fbclid=y&ref=z'
+		]) {
+			expect(anonPageKey(new Request(`${HOME}${query}`))).toBe(HOME);
+		}
+	});
+
+	it('skips the cache when a parameter may change the render', () => {
+		for (const query of [
+			'?assignment=abc',
+			'?storyad=1',
+			'?modal=welcome',
+			'?toast=achievement',
+			'?deck=food&word=chleba',
+			'?mode=review',
+			'?utm_source=newsletter&assignment=abc',
+			'?something_new=1'
+		]) {
+			expect(anonPageKey(new Request(`${HOME}${query}`))).toBeNull();
+		}
+	});
+
 	it('does not treat a SvelteKit data request as the page', () => {
 		expect(anonPageKey(new Request(`${HOME}__data.json?x-sveltekit-invalidated=10`))).toBeNull();
 	});

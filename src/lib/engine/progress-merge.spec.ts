@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeProgress } from './progress-merge';
+import { mergeProgress, progressEquals, reconcileReturningUser } from './progress-merge';
 import type { Progress } from '../types';
 
 function emptyProgress(overrides: Partial<Progress> = {}): Progress {
@@ -222,5 +222,145 @@ describe('mergeProgress', () => {
 		expect(mergeProgress(withCells, legacyProgress).cellSchedule).toEqual({
 			k: { last: 1, box: 1, streak: 1 }
 		});
+	});
+});
+
+describe('progressEquals', () => {
+	const full = (): Progress =>
+		emptyProgress({
+			level: 'A2',
+			caseScores: { gen_sg: { attempts: 5, correct: 3 } },
+			paradigmScores: { hrad_gen_sg: { attempts: 5, correct: 3 } },
+			lemmaScores: { hrad_gen_sg: { attempts: 2, correct: 1 } },
+			cellSchedule: { 'n:hrad:gen:sg': { last: 1000, box: 2, streak: 2 } },
+			longestStreak: 7
+		});
+
+	it('is true for equal copies, whatever the key order or lastSession', () => {
+		expect(progressEquals(emptyProgress(), emptyProgress())).toBe(true);
+		expect(progressEquals(full(), { ...full(), lastSession: '2026-01-01' })).toBe(true);
+		const a = emptyProgress({
+			caseScores: { gen_sg: { attempts: 1, correct: 1 }, dat_sg: { attempts: 2, correct: 0 } }
+		});
+		const b = emptyProgress({
+			caseScores: { dat_sg: { attempts: 2, correct: 0 }, gen_sg: { attempts: 1, correct: 1 } }
+		});
+		expect(progressEquals(a, b)).toBe(true);
+	});
+
+	it('is false when any tracked part differs', () => {
+		const base = full();
+		expect(progressEquals(base, { ...full(), level: 'B1' })).toBe(false);
+		expect(progressEquals(base, { ...full(), longestStreak: 8 })).toBe(false);
+		expect(
+			progressEquals(base, { ...full(), caseScores: { gen_sg: { attempts: 6, correct: 3 } } })
+		).toBe(false);
+		expect(progressEquals(base, { ...full(), paradigmScores: {} })).toBe(false);
+		expect(
+			progressEquals(base, {
+				...full(),
+				lemmaScores: { ...full().lemmaScores, žena_gen_sg: { attempts: 1, correct: 1 } }
+			})
+		).toBe(false);
+		expect(
+			progressEquals(base, {
+				...full(),
+				cellSchedule: { 'n:hrad:gen:sg': { last: 1000, box: 3, streak: 2 } }
+			})
+		).toBe(false);
+		expect(progressEquals(base, { ...full(), cellSchedule: {} })).toBe(false);
+	});
+});
+
+describe('reconcileReturningUser', () => {
+	it('keeps the account level even when the device has a higher one', () => {
+		const local = emptyProgress({
+			level: 'B1',
+			caseScores: { gen_sg: { attempts: 5, correct: 3 } }
+		});
+		const server = emptyProgress({
+			level: 'A2',
+			caseScores: { gen_sg: { attempts: 5, correct: 3 } }
+		});
+		expect(reconcileReturningUser(local, server).level).toBe('A2');
+	});
+
+	it('returns a reset account unchanged instead of refilling it from the device', () => {
+		const local = emptyProgress({
+			level: 'B2',
+			caseScores: { gen_sg: { attempts: 50, correct: 40 } },
+			paradigmScores: { hrad_gen_sg: { attempts: 50, correct: 40 } },
+			lemmaScores: { hrad_gen_sg: { attempts: 9, correct: 9 } },
+			cellSchedule: { 'n:hrad:gen:sg': { last: 1000, box: 4, streak: 4 } },
+			longestStreak: 30
+		});
+		const server = emptyProgress({ level: 'A1' });
+		expect(reconcileReturningUser(local, server)).toBe(server);
+	});
+
+	it('keeps, per score, the copy with more attempts', () => {
+		const local = emptyProgress({
+			caseScores: {
+				gen_sg: { attempts: 12, correct: 6 },
+				dat_sg: { attempts: 2, correct: 2 },
+				acc_sg: { attempts: 1, correct: 1 }
+			},
+			lemmaScores: { hrad_gen_sg: { attempts: 3, correct: 1 } }
+		});
+		const server = emptyProgress({
+			caseScores: {
+				gen_sg: { attempts: 10, correct: 9 },
+				dat_sg: { attempts: 4, correct: 1 },
+				loc_sg: { attempts: 7, correct: 7 }
+			},
+			lemmaScores: { hrad_gen_sg: { attempts: 3, correct: 3 } }
+		});
+		const result = reconcileReturningUser(local, server);
+		expect(result.caseScores).toEqual({
+			gen_sg: { attempts: 12, correct: 6 },
+			dat_sg: { attempts: 4, correct: 1 },
+			acc_sg: { attempts: 1, correct: 1 },
+			loc_sg: { attempts: 7, correct: 7 }
+		});
+		// A tie goes to the account.
+		expect(result.lemmaScores).toEqual({ hrad_gen_sg: { attempts: 3, correct: 3 } });
+	});
+
+	it('merges the schedule per cell and keeps the best streak', () => {
+		const local = emptyProgress({
+			caseScores: { gen_sg: { attempts: 1, correct: 1 } },
+			cellSchedule: {
+				'n:hrad:gen:sg': { last: 2000, box: 1, streak: 1 },
+				'n:žena:gen:sg': { last: 500, box: 3, streak: 3 }
+			},
+			longestStreak: 4,
+			lastSession: '2026-05-02'
+		});
+		const server = emptyProgress({
+			caseScores: { gen_sg: { attempts: 1, correct: 1 } },
+			cellSchedule: {
+				'n:hrad:gen:sg': { last: 1000, box: 2, streak: 2 },
+				'n:žena:gen:sg': { last: 900, box: 0, streak: 0 }
+			},
+			longestStreak: 9,
+			lastSession: '2026-05-01'
+		});
+		const result = reconcileReturningUser(local, server);
+		expect(result.cellSchedule).toEqual({
+			'n:hrad:gen:sg': { last: 2000, box: 1, streak: 1 },
+			'n:žena:gen:sg': { last: 900, box: 0, streak: 0 }
+		});
+		expect(result.longestStreak).toBe(9);
+		expect(result.lastSession).toBe('2026-05-02');
+	});
+
+	it('is a no-op for progressEquals when both sides already agree', () => {
+		const same = (): Progress =>
+			emptyProgress({
+				level: 'A2',
+				caseScores: { gen_sg: { attempts: 5, correct: 3 } },
+				cellSchedule: { 'n:hrad:gen:sg': { last: 1000, box: 2, streak: 2 } }
+			});
+		expect(progressEquals(reconcileReturningUser(same(), same()), same())).toBe(true);
 	});
 });

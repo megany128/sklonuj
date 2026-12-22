@@ -25,7 +25,21 @@ function dateOnly(d: Date): string {
 	return d.toISOString().slice(0, 10);
 }
 
-/** The practice day `now` falls on, as YYYY-MM-DD. */
+/**
+ * The practice day `now` falls on, as YYYY-MM-DD.
+ *
+ * This is the one definition of "today" for practice. The server files
+ * `practice_sessions` rows under it, so everything on the client that counts
+ * practice by day must use it too: the day streak (streak.ts), the practice
+ * days behind Week Warrior (achievements.ts), `lastSession` (progress.ts) and
+ * guest sessions, which become `practice_sessions` rows at sign-up
+ * (guest-sessions.ts). They used to disagree (local midnight, UTC midnight,
+ * local 05:00), so an evening session could extend the streak but land on a
+ * different day in the heatmap. Dates stored before the change are left as
+ * they were; they differ by at most a day.
+ *
+ * Use `toLocalDateStr` (dates.ts) only for the learner's wall calendar.
+ */
 export function practiceDate(now: Date = new Date()): string {
 	return dateOnly(shifted(now));
 }

@@ -381,42 +381,31 @@ describe('weightedRandom', () => {
 		expect(candidates).toContainEqual(picked);
 	});
 
-	it('favors unseen lemmas over well-known ones', () => {
+	it('favors unseen lemmas over well-known ones of the same paradigm', () => {
 		const bank = loadWordBank();
-		const hrad = bank.find((w) => w.paradigm === 'hrad');
-		const zena = bank.find((w) => w.paradigm === 'žena');
-		const mesto = bank.find((w) => w.paradigm === 'město');
-		expect(hrad).toBeDefined();
-		expect(zena).toBeDefined();
-		expect(mesto).toBeDefined();
-		if (!hrad || !zena || !mesto) return;
-		const candidates = [hrad, zena, mesto];
-		// Mark hrad and žena lemmas as well-known, leave město unseen
+		const [known1, known2, unseen] = bank.filter((w) => w.paradigm === 'hrad');
+		const candidates = [known1, known2, unseen];
 		const progress: Progress = {
 			level: 'A1',
 			caseScores: {},
 			paradigmScores: {},
 			lemmaScores: {
-				[`${hrad.lemma}_loc_sg`]: { attempts: 20, correct: 20 },
-				[`${zena.lemma}_loc_sg`]: { attempts: 20, correct: 20 }
+				[`${known1.lemma}_loc_sg`]: { attempts: 20, correct: 20 },
+				[`${known2.lemma}_loc_sg`]: { attempts: 20, correct: 20 }
 			},
 			cellSchedule: {},
 			lastSession: '',
 			longestStreak: 0
 		};
 
-		const counts: Record<string, number> = {};
-		for (const c of candidates) counts[c.lemma] = 0;
-
+		let unseenPicks = 0;
 		const iterations = 1000;
 		for (let i = 0; i < iterations; i++) {
-			const picked = weightedRandom(candidates, progress, 'loc', 'sg');
-			counts[picked.lemma]++;
+			if (weightedRandom(candidates, progress, 'loc', 'sg') === unseen) unseenPicks++;
 		}
 
-		// Unseen lemma (město): lemma_weight ~10. Seen lemmas: lemma_weight ~0.91.
-		// město should dominate the picks heavily.
-		expect(counts[mesto.lemma]).toBeGreaterThan(iterations * 0.7);
+		// Unseen lemma: weight 10. Seen lemmas: ~0.91 each, so ~85% of the picks.
+		expect(unseenPicks).toBeGreaterThan(iterations * 0.7);
 	});
 
 	it('prefers a word whose spacing cell is due over one just practised', () => {
@@ -428,15 +417,12 @@ describe('weightedRandom', () => {
 		if (!hrad || !zena) return;
 		const candidates = [hrad, zena];
 		const now = 10 * DAY_MS;
-		// Both lemmas equally known; hrad's cell was just seen, žena's is a week overdue.
+		// hrad's cell was just seen, žena's is a week overdue.
 		const progress: Progress = {
 			level: 'A1',
 			caseScores: {},
 			paradigmScores: {},
-			lemmaScores: {
-				[`${hrad.lemma}_loc_sg`]: { attempts: 5, correct: 5 },
-				[`${zena.lemma}_loc_sg`]: { attempts: 5, correct: 5 }
-			},
+			lemmaScores: {},
 			cellSchedule: {
 				[nounCellKey('hrad', 'loc', 'sg')]: { last: now, box: 1, streak: 1 },
 				[nounCellKey('žena', 'loc', 'sg')]: { last: now - 8 * DAY_MS, box: 1, streak: 1 }
@@ -444,10 +430,73 @@ describe('weightedRandom', () => {
 			lastSession: '',
 			longestStreak: 0
 		};
-		// hrad weight ≈ 0.91 * 0.5 (floor), žena ≈ 0.91 * 1.0 (capped overdue):
-		// a draw just above hrad's share must land on žena.
-		expect(weightedRandom(candidates, progress, 'loc', 'sg', now, () => 0.4)).toBe(zena);
-		expect(weightedRandom(candidates, progress, 'loc', 'sg', now, () => 0.2)).toBe(hrad);
+		// hrad weighs 0.5 (floor), žena 5.75 (capped overdue): hrad's share is 8%.
+		expect(weightedRandom(candidates, progress, 'loc', 'sg', now, () => 0.2)).toBe(zena);
+		expect(weightedRandom(candidates, progress, 'loc', 'sg', now, () => 0.05)).toBe(hrad);
+	});
+
+	/** A seeded generator, so the frequency tests below cannot flake. */
+	function seeded(seed: number): () => number {
+		let state = seed;
+		return () => {
+			state = (state * 1664525 + 1013904223) % 4294967296;
+			return state / 4294967296;
+		};
+	}
+
+	const blank = (cellSchedule: Progress['cellSchedule']): Progress => ({
+		level: 'A1',
+		caseScores: {},
+		paradigmScores: {},
+		lemmaScores: {},
+		cellSchedule,
+		lastSession: '',
+		longestStreak: 0
+	});
+
+	it('picks an overdue rare paradigm far more often than a just-seen common one', () => {
+		const bank = loadWordBank();
+		// The whole bank's hrad nouns (hundreds) against its kuře nouns (a handful).
+		const common = bank.filter((w) => w.paradigm === 'hrad');
+		const rare = bank.filter((w) => w.paradigm === 'kuře');
+		expect(rare.length).toBeGreaterThan(0);
+		expect(common.length).toBeGreaterThan(rare.length * 10);
+		const candidates = [...common, ...rare];
+		const now = 30 * DAY_MS;
+		const progress = blank({
+			[nounCellKey('hrad', 'gen', 'sg')]: { last: now, box: 2, streak: 2 },
+			[nounCellKey('kuře', 'gen', 'sg')]: { last: now - 10 * DAY_MS, box: 1, streak: 1 }
+		});
+
+		const random = seeded(7);
+		let rarePicks = 0;
+		const iterations = 2000;
+		for (let i = 0; i < iterations; i++) {
+			if (weightedRandom(candidates, progress, 'gen', 'sg', now, random).paradigm === 'kuře') {
+				rarePicks++;
+			}
+		}
+		// Cell weights 5.75 (overdue) against 0.5 (just seen): 92% for kuře,
+		// however few kuře nouns there are.
+		expect(rarePicks).toBeGreaterThan(iterations * 0.85);
+	});
+
+	it('weighs unseen paradigms equally, whatever their share of the candidates', () => {
+		const bank = loadWordBank();
+		const common = bank.filter((w) => w.paradigm === 'hrad');
+		const rare = bank.filter((w) => w.paradigm === 'kuře');
+		const candidates = [...common, ...rare];
+
+		const random = seeded(11);
+		let rarePicks = 0;
+		const iterations = 2000;
+		for (let i = 0; i < iterations; i++) {
+			if (weightedRandom(candidates, blank({}), 'gen', 'sg', 0, random).paradigm === 'kuře') {
+				rarePicks++;
+			}
+		}
+		expect(rarePicks).toBeGreaterThan(iterations * 0.4);
+		expect(rarePicks).toBeLessThan(iterations * 0.6);
 	});
 });
 

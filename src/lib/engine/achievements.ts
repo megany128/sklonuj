@@ -2,6 +2,8 @@ import { get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { progress, getAllCaseStrengths } from './progress';
 import { ALL_CASES } from '../types';
+import { isRecord } from '../utils/is-record';
+import { practiceDate } from '../utils/practice-week';
 
 const BADGES_STORAGE_KEY = 'sklonuj_badges';
 const PRACTICE_DAYS_KEY = 'sklonuj_practice_days';
@@ -64,10 +66,10 @@ function getPracticeDays(): string[] {
 	}
 }
 
-/** Record today as a practice day (idempotent). */
+/** Record today (the practice day, see `practiceDate`) as a practice day (idempotent). */
 export function recordPracticeDay(): void {
 	if (typeof window === 'undefined') return;
-	const today = new Date().toISOString().slice(0, 10);
+	const today = practiceDate();
 	const days = getPracticeDays();
 	if (!days.includes(today)) {
 		days.push(today);
@@ -111,22 +113,22 @@ function getConsecutiveDayStreak(): number {
 	const days = getPracticeDays();
 	if (days.length === 0) return 0;
 
+	// Practice days, the same days `practice_sessions` rows are filed under
+	// (they are imported here by `addPracticeDays`).
+	const DAY_MS = 86_400_000;
 	const daySet = new Set(days);
-	const now = new Date();
-	const todayStr = now.toISOString().slice(0, 10);
+	let cursor = Date.now();
 
 	// Start from today or yesterday
-	const current = new Date(now);
-	if (!daySet.has(todayStr)) {
-		current.setDate(current.getDate() - 1);
-		const yesterdayStr = current.toISOString().slice(0, 10);
-		if (!daySet.has(yesterdayStr)) return 0;
+	if (!daySet.has(practiceDate(new Date(cursor)))) {
+		cursor -= DAY_MS;
+		if (!daySet.has(practiceDate(new Date(cursor)))) return 0;
 	}
 
 	let streak = 0;
-	while (daySet.has(current.toISOString().slice(0, 10))) {
+	while (daySet.has(practiceDate(new Date(cursor)))) {
 		streak++;
-		current.setDate(current.getDate() - 1);
+		cursor -= DAY_MS;
 	}
 	return streak;
 }
@@ -437,10 +439,6 @@ export function checkAndAwardBadges(
 }
 
 /** Get all earned badges with their earned dates. */
-export function getEarnedBadges(): Record<string, EarnedBadge> {
-	return loadEarnedBadges();
-}
-
 /**
  * IDs of badges whose check functions depend only on persistent progress data
  * (the progress store, practice days, etc.) and NOT on runtime context (streak,
@@ -575,15 +573,39 @@ export async function syncBadgesToSupabase(supabase: SupabaseClient): Promise<vo
 }
 
 /**
- * Fetch badges from `user_badges` and replace the local set with them.
- * Returns true when the local set now mirrors the account's, so upserting it
- * straight back would write every row for nothing; false when nothing was
- * loaded. Pass `knownUserId` when the caller already has the signed-in id,
- * to save a round trip to the auth server.
+ * The union of this device's badges and the account's, for one and the same
+ * learner. A badge on both sides keeps the earlier `earnedAt`.
+ */
+export function mergeBadges(
+	local: Record<string, EarnedBadge>,
+	remote: Record<string, EarnedBadge>
+): Record<string, EarnedBadge> {
+	const merged: Record<string, EarnedBadge> = { ...remote };
+	for (const [id, badge] of Object.entries(local)) {
+		const other = merged[id];
+		if (other === undefined || badge.earnedAt < other.earnedAt) merged[id] = badge;
+	}
+	return merged;
+}
+
+/**
+ * Fetch badges from `user_badges` into the local set.
+ *
+ * With `localIsOwnedByUser` the local badges are this learner's own (or a
+ * guest's being adopted at sign-up) and are kept alongside the account's
+ * (`mergeBadges`). Without it they are another account's leftovers and the
+ * account's set replaces them.
+ *
+ * Returns true when the account already holds everything in the result, so
+ * upserting it straight back would write every row for nothing; false when
+ * the local side added a badge or nothing was loaded, so the caller pushes.
+ * Pass `knownUserId` when the caller already has the signed-in id, to save a
+ * round trip to the auth server.
  */
 export async function loadBadgesFromSupabase(
 	supabase: SupabaseClient,
-	knownUserId?: string
+	knownUserId?: string,
+	opts?: { localIsOwnedByUser: boolean }
 ): Promise<boolean> {
 	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
 	if (!userId) return false;
@@ -603,10 +625,6 @@ export async function loadBadgesFromSupabase(
 		earned_at: string;
 	}
 
-	function isRecord(value: unknown): value is Record<string, unknown> {
-		return typeof value === 'object' && value !== null && !Array.isArray(value);
-	}
-
 	function toBadgeRows(value: unknown): BadgeRow[] {
 		if (!Array.isArray(value)) return [];
 		const result: BadgeRow[] = [];
@@ -621,15 +639,20 @@ export async function loadBadgesFromSupabase(
 		return result;
 	}
 
-	// For logged-in users, Supabase is the source of truth.
-	// Replace localStorage entirely so stale local badges from another account
-	// don't leak across users on the same device.
 	const remoteBadges: Record<string, EarnedBadge> = {};
 	const rows = toBadgeRows(data);
 	for (const row of rows) {
 		remoteBadges[row.badge_id] = { earnedAt: row.earned_at };
 	}
 
-	saveEarnedBadges(remoteBadges);
-	return true;
+	if (opts?.localIsOwnedByUser !== true) {
+		// Stale local badges from another account must not leak across users on
+		// the same device: the account's set replaces them.
+		saveEarnedBadges(remoteBadges);
+		return true;
+	}
+
+	const merged = mergeBadges(loadEarnedBadges(), remoteBadges);
+	saveEarnedBadges(merged);
+	return Object.keys(merged).every((id) => id in remoteBadges);
 }

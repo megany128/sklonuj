@@ -1,5 +1,7 @@
 import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { practiceDate } from '../utils/practice-week';
+import { isRecord } from '../utils/is-record';
 
 export const STREAK_STORAGE_KEY = 'sklonuj_streak';
 
@@ -16,8 +18,8 @@ const DEFAULT_STREAK: StreakData = {
 };
 
 function isValidStreakData(value: unknown): value is StreakData {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-	const obj: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+	if (!isRecord(value)) return false;
+	const obj = value;
 	return (
 		typeof obj['currentStreak'] === 'number' &&
 		typeof obj['longestStreak'] === 'number' &&
@@ -52,71 +54,80 @@ if (typeof window !== 'undefined') {
 	});
 }
 
-function getTodayDateString(): string {
-	const d = new Date();
-	const y = d.getFullYear();
-	const m = String(d.getMonth() + 1).padStart(2, '0');
-	const day = String(d.getDate()).padStart(2, '0');
-	return `${y}-${m}-${day}`;
-}
-
-function isYesterday(dateStr: string, todayStr: string): boolean {
-	const todayParts = todayStr.split('-');
-	const today = new Date(Number(todayParts[0]), Number(todayParts[1]) - 1, Number(todayParts[2]));
-	today.setDate(today.getDate() - 1);
-	const y = today.getFullYear();
-	const m = String(today.getMonth() + 1).padStart(2, '0');
-	const d = String(today.getDate()).padStart(2, '0');
-	return dateStr === `${y}-${m}-${d}`;
+/** The practice day before `dateStr` (YYYY-MM-DD). */
+function dayBefore(dateStr: string): string {
+	const t = Date.parse(`${dateStr}T00:00:00Z`);
+	if (Number.isNaN(t)) return '';
+	return new Date(t - 86_400_000).toISOString().slice(0, 10);
 }
 
 /**
- * Record today's practice. If a Supabase client is provided, also update the
- * streak columns on the remote `user_progress` table.
+ * The streak to show: the stored count while it is still alive (last practice
+ * today or yesterday), 0 once a day has been missed. The stored count itself
+ * only drops at the next practice, so without this the flame would keep
+ * showing a streak that has already ended. `today` is the practice day
+ * (`practiceDate()`), the same day `recordPractice` files practice under.
  */
-export function recordPractice(supabase?: SupabaseClient): void {
-	const today = getTodayDateString();
+export function displayedStreak(state: StreakData, today: string = practiceDate()): number {
+	if (!state.lastPracticeDate) return 0;
+	// ">=" rather than "===": dates saved before the streak moved to the
+	// practice day were local calendar days and can be a day ahead of it.
+	return state.lastPracticeDate >= dayBefore(today) ? state.currentStreak : 0;
+}
+
+/**
+ * Record today's practice on this device. The account copy is written by the
+ * batched `/api/sync` call (see `getStreakForSync`), not from here.
+ */
+export function recordPractice(): void {
+	const today = practiceDate();
 	const current = get(streak);
 
-	// Already recorded today — no-op
-	if (current.lastPracticeDate === today) return;
+	// Already recorded today (or under a local calendar day that is ahead of
+	// the practice day, from before the two were the same) — no-op.
+	if (current.lastPracticeDate >= today) return;
 
-	let newCurrentStreak: number;
-
-	if (isYesterday(current.lastPracticeDate, today)) {
-		// Consecutive day — increment
-		newCurrentStreak = current.currentStreak + 1;
-	} else {
-		// Gap in practice — reset to 1
-		newCurrentStreak = 1;
-	}
-
-	const newLongestStreak = Math.max(current.longestStreak, newCurrentStreak);
+	// Consecutive day — increment; a gap — back to 1.
+	const newCurrentStreak =
+		current.lastPracticeDate === dayBefore(today) ? current.currentStreak + 1 : 1;
 
 	streak.set({
 		currentStreak: newCurrentStreak,
-		longestStreak: newLongestStreak,
+		longestStreak: Math.max(current.longestStreak, newCurrentStreak),
 		lastPracticeDate: today
 	});
+}
 
-	// Fire-and-forget remote update
-	if (supabase) {
-		supabase.auth.getUser().then(({ data: userData }) => {
-			const userId = userData?.user?.id;
-			if (!userId) return;
-			supabase
-				.from('user_progress')
-				.update({
-					current_streak: newCurrentStreak,
-					longest_streak: newLongestStreak,
-					last_practice_date: today
-				})
-				.eq('user_id', userId)
-				.then(({ error }) => {
-					if (error) console.error('Failed to sync streak to Supabase:', error);
-				});
-		});
-	}
+/**
+ * The streak as the batched `/api/sync` body carries it (`streak`), or null
+ * when nothing has been practised yet and there is nothing to save.
+ */
+export function getStreakForSync(): StreakData | null {
+	const current = get(streak);
+	if (!current.lastPracticeDate) return null;
+	return {
+		currentStreak: current.currentStreak,
+		longestStreak: current.longestStreak,
+		lastPracticeDate: current.lastPracticeDate
+	};
+}
+
+/**
+ * Combine this device's streak with the account's, for one and the same
+ * learner: the side that practised later is the live streak (on the same day,
+ * the higher count), and the longest streak is the best either side has seen.
+ */
+export function mergeStreaks(local: StreakData, remote: StreakData): StreakData {
+	const localWins =
+		local.lastPracticeDate > remote.lastPracticeDate ||
+		(local.lastPracticeDate === remote.lastPracticeDate &&
+			local.currentStreak > remote.currentStreak);
+	const live = localWins ? local : remote;
+	return {
+		currentStreak: live.currentStreak,
+		longestStreak: Math.max(local.longestStreak, remote.longestStreak, live.currentStreak),
+		lastPracticeDate: live.lastPracticeDate
+	};
 }
 
 /**
@@ -124,17 +135,6 @@ export function recordPractice(supabase?: SupabaseClient): void {
  */
 export function clearStreak(): void {
 	streak.set({ ...DEFAULT_STREAK });
-}
-
-export function getStreakMessage(currentStreak: number): string {
-	if (currentStreak <= 0) return '';
-	if (currentStreak <= 2) return 'Keep going!';
-	if (currentStreak <= 6) return "You're on a roll!";
-	if (currentStreak <= 13) return 'One week strong!';
-	if (currentStreak <= 20) return 'Two weeks strong!';
-	if (currentStreak <= 29) return 'Three weeks deep!';
-	if (currentStreak <= 99) return 'A month and counting!';
-	return 'Unstoppable!';
 }
 
 /**
@@ -166,12 +166,22 @@ export async function syncStreakToSupabase(supabase: SupabaseClient): Promise<vo
 }
 
 /**
- * Load streak data from `user_progress` and replace the local streak with it.
- * Returns true when the local streak now mirrors the account's, so pushing
- * it straight back would write the row for nothing; false when nothing was
- * loaded (error, no row yet, unexpected shape).
+ * Load streak data from `user_progress` into the local streak.
+ *
+ * With `localIsOwnedByUser` the local streak is this learner's own (or guest
+ * practice being adopted at sign-up), so the two are combined with
+ * `mergeStreaks`: a streak earned on this device since the last save is not
+ * thrown away for the account's older copy. Without it the local streak is
+ * another account's leftover and the account's copy replaces it.
+ *
+ * Returns true when the account's row already matches the result, so there
+ * is nothing to push; false when the local side added something, or nothing
+ * was loaded (error, no row yet, unexpected shape), so the caller pushes.
  */
-export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<boolean> {
+export async function loadStreakFromSupabase(
+	supabase: SupabaseClient,
+	opts?: { localIsOwnedByUser: boolean }
+): Promise<boolean> {
 	const { data, error } = await supabase
 		.from('user_progress')
 		.select('current_streak, longest_streak, last_practice_date')
@@ -191,8 +201,8 @@ export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<
 	}
 
 	function isStreakRow(value: unknown): value is StreakRow {
-		if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-		const obj: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+		if (!isRecord(value)) return false;
+		const obj = value;
 		const currentStreakOk =
 			obj['current_streak'] === null || typeof obj['current_streak'] === 'number';
 		const longestStreakOk =
@@ -207,17 +217,24 @@ export async function loadStreakFromSupabase(supabase: SupabaseClient): Promise<
 		return false;
 	}
 
-	const remoteCurrentStreak = data.current_streak ?? 0;
-	const remoteLongestStreak = data.longest_streak ?? 0;
-	const remoteLastPracticeDate = data.last_practice_date ?? '';
+	const remote: StreakData = {
+		currentStreak: data.current_streak ?? 0,
+		longestStreak: data.longest_streak ?? 0,
+		lastPracticeDate: data.last_practice_date ?? ''
+	};
 
-	// For logged-in users, Supabase is the source of truth.
-	// Replace localStorage entirely so stale local data from another account
-	// doesn't leak across users on the same device.
-	streak.set({
-		currentStreak: remoteCurrentStreak,
-		longestStreak: remoteLongestStreak,
-		lastPracticeDate: remoteLastPracticeDate
-	});
-	return true;
+	if (opts?.localIsOwnedByUser !== true) {
+		// Stale local data from another account must not leak across users on
+		// the same device: the account's copy replaces it.
+		streak.set(remote);
+		return true;
+	}
+
+	const merged = mergeStreaks(get(streak), remote);
+	streak.set(merged);
+	return (
+		merged.currentStreak === remote.currentStreak &&
+		merged.longestStreak === remote.longestStreak &&
+		merged.lastPracticeDate === remote.lastPracticeDate
+	);
 }

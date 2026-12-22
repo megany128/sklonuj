@@ -9,6 +9,7 @@ import type {
 	CellSchedule
 } from '../types.ts';
 import { isRecord } from '../utils/is-record.ts';
+import { practiceDate } from '../utils/practice-week.ts';
 import { adjectiveParadigmKey, getAdjectiveGenderKey } from './adjective-keys.ts';
 import {
 	adjectiveCellKey,
@@ -117,11 +118,29 @@ function loadFromStorage(): Progress {
 export const progress = writable<Progress>(loadFromStorage());
 
 if (typeof window !== 'undefined') {
+	// True while the store is being set from another tab's write, which is
+	// already in storage and must not be written back.
+	let adoptingOtherTab = false;
+
 	progress.subscribe((value) => {
+		if (adoptingOtherTab) return;
 		try {
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
 		} catch {
 			// localStorage may be unavailable or full; silently ignore
+		}
+	});
+
+	// Another tab's answers reach this one through storage; keep the store in
+	// step. Without this each tab keeps counting from the copy it loaded, and
+	// whichever answers last overwrites everything the other tab recorded.
+	window.addEventListener('storage', (event) => {
+		if (event.key !== STORAGE_KEY && event.key !== null) return;
+		adoptingOtherTab = true;
+		try {
+			progress.set(loadFromStorage());
+		} finally {
+			adoptingOtherTab = false;
 		}
 	});
 }
@@ -162,10 +181,12 @@ export function recordResult(result: DrillResult): void {
 				? 'assisted'
 				: result.skipped
 					? 'skipped'
-					: result.correct
-						? 'correct'
-						: result.nearMiss
-							? 'near_miss'
+					: // Before `correct`: at A1/A2 a diacritics near-miss is graded
+						// right for the learner, but for spacing it is still a slip.
+						result.nearMiss
+						? 'near_miss'
+						: result.correct
+							? 'correct'
 							: 'incorrect';
 		const cellKey = !producesForm
 			? caseCellKey(result.question.case, result.question.number)
@@ -235,7 +256,7 @@ export function recordResult(result: DrillResult): void {
 				...(current.cellSchedule ?? {}),
 				[cellKey]: advanceCell(current.cellSchedule?.[cellKey], outcome, now)
 			},
-			lastSession: new Date().toISOString().slice(0, 10)
+			lastSession: practiceDate()
 		};
 	});
 }
@@ -291,7 +312,7 @@ export function recordMultiStepResult(result: MultiStepResult): void {
 		);
 		cellUpdates[nounKey] = advanceCell(
 			current.cellSchedule?.[nounKey],
-			result.formCorrect ? 'correct' : result.formNearMiss ? 'near_miss' : 'incorrect',
+			result.formNearMiss ? 'near_miss' : result.formCorrect ? 'correct' : 'incorrect',
 			now
 		);
 		if (result.caseCorrect !== null) {
@@ -331,7 +352,7 @@ export function recordMultiStepResult(result: MultiStepResult): void {
 			);
 			cellUpdates[adjCellKey] = advanceCell(
 				current.cellSchedule?.[adjCellKey],
-				result.adjectiveCorrect ? 'correct' : result.adjectiveNearMiss ? 'near_miss' : 'incorrect',
+				result.adjectiveNearMiss ? 'near_miss' : result.adjectiveCorrect ? 'correct' : 'incorrect',
 				now
 			);
 		}
@@ -368,16 +389,9 @@ export function recordMultiStepResult(result: MultiStepResult): void {
 				...(current.cellSchedule ?? {}),
 				...cellUpdates
 			},
-			lastSession: new Date().toISOString().slice(0, 10)
+			lastSession: practiceDate()
 		};
 	});
-}
-
-export function getAccuracy(caseKey: string): number {
-	const current = get(progress);
-	const score: CaseScore | undefined = current.caseScores[caseKey];
-	if (!score || score.attempts === 0) return 0;
-	return score.correct / score.attempts;
 }
 
 export function setLevel(level: Difficulty): void {

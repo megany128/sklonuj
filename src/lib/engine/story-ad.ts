@@ -10,6 +10,8 @@
  * The same record remembers a refusal for the permanent strip under the drill
  * (`LingofableStrip.svelte`): saying no to either one hides both.
  */
+import { toLocalDateStr } from '../utils/dates.ts';
+import { isRecord } from '../utils/is-record.ts';
 
 /**
  * Answers in this visit before the card can come up. Past ten, so it does
@@ -76,8 +78,7 @@ export function storyAdDebugShowing(param: string | null): number | null {
 
 /** Today as YYYY-MM-DD in local time. */
 export function localDay(now: Date): string {
-	const pad = (n: number) => String(n).padStart(2, '0');
-	return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+	return toLocalDateStr(now);
 }
 
 // --- The record (this device only) ---
@@ -88,10 +89,6 @@ export const STORY_AD_RECORD_KEY = 'sklonuj_lingofable_ad';
 // What happened this page load, kept apart from storage so the card still
 // counts its showings and stays hidden when storage is blocked or full.
 let thisLoad: StoryAdRecord = EMPTY;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
-}
 
 function readStored(): StoryAdRecord {
 	try {

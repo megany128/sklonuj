@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	CHAPTER_TIER_WEIGHTS,
+	createChapterWordIndex,
 	pickChapterPool,
 	pickChapterTier,
 	splitChapterPools
@@ -73,5 +74,82 @@ describe('splitChapterPools', () => {
 
 	it('leaves general empty when the chapter takes no general words', () => {
 		expect(splitChapterPools([w('stůl')], [], [], false).general).toEqual([]);
+	});
+});
+
+describe('createChapterWordIndex', () => {
+	interface Word {
+		lemma: string;
+		category: string;
+	}
+	interface Template {
+		id: string;
+		category: string;
+	}
+	const bank: Word[] = [
+		{ lemma: 'hrad', category: 'places' },
+		{ lemma: 'Praha', category: 'places' },
+		{ lemma: 'pes', category: 'animals' },
+		{ lemma: 'žena', category: 'people' }
+	];
+
+	function makeIndex() {
+		const calls = { bank: 0, takes: 0 };
+		const index = createChapterWordIndex(
+			() => {
+				calls.bank++;
+				return bank;
+			},
+			(t: Template, word: Word) => {
+				calls.takes++;
+				return t.category === word.category;
+			}
+		);
+		return { index, calls };
+	}
+
+	it('finds the chapter words case-insensitively, in bank order', () => {
+		const { index } = makeIndex();
+		expect(index.chapterWordsFor(['pes', 'praha', 'HRAD', 'missing']).map((x) => x.lemma)).toEqual([
+			'hrad',
+			'Praha',
+			'pes'
+		]);
+		expect(index.chapterWordsFor([])).toEqual([]);
+	});
+
+	it('loads nothing until asked and scans the bank once per lemma list', () => {
+		const { index, calls } = makeIndex();
+		expect(calls.bank).toBe(0);
+		const lemmas = ['hrad', 'pes'];
+		const first = index.chapterWordsFor(lemmas);
+		// The same list, then an equal list built afresh: neither rescans.
+		expect(index.chapterWordsFor(lemmas)).toBe(first);
+		expect(index.chapterWordsFor(['hrad', 'pes'])).toBe(first);
+		expect(calls.bank).toBe(1);
+		expect(index.chapterWordsFor(['hrad'])).not.toBe(first);
+		expect(calls.bank).toBe(2);
+	});
+
+	it('remembers which chapter words a template takes', () => {
+		const { index, calls } = makeIndex();
+		const places: Template = { id: 't1', category: 'places' };
+		const animals: Template = { id: 't2', category: 'animals' };
+		const first = index.chapterWordsForTemplate(['hrad', 'pes', 'praha'], places);
+		expect(first.map((x) => x.lemma)).toEqual(['hrad', 'Praha']);
+		expect(calls.takes).toBe(3);
+		expect(index.chapterWordsForTemplate(['hrad', 'pes', 'praha'], places)).toBe(first);
+		expect(calls.takes).toBe(3);
+		expect(
+			index.chapterWordsForTemplate(['hrad', 'pes', 'praha'], animals).map((x) => x.lemma)
+		).toEqual(['pes']);
+		// Another chapter is answered afresh.
+		expect(index.chapterWordsForTemplate(['pes'], places)).toEqual([]);
+	});
+
+	it('keeps working past the cache limit', () => {
+		const { index } = makeIndex();
+		for (let i = 0; i < 20; i++) index.chapterWordsFor([`x${i}`, 'hrad']);
+		expect(index.chapterWordsFor(['x0', 'hrad']).map((x) => x.lemma)).toEqual(['hrad']);
 	});
 });

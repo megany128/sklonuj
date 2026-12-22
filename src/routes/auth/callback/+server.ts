@@ -1,5 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import { resolve } from '$app/paths';
+import { safeRedirectPath } from '$lib/server/safe-redirect';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
@@ -28,8 +29,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 		redirect(303, `${resolve('/auth')}?recovery=true`);
 	}
 
-	const returnTo = url.searchParams.get('returnTo');
-	if (returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')) {
+	const returnTo = safeRedirectPath(url.searchParams.get('returnTo'), url.origin);
+	if (returnTo !== null) {
 		redirect(303, returnTo);
 	}
 

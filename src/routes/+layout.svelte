@@ -6,8 +6,14 @@
 	import { slide } from 'svelte/transition';
 	import { get } from 'svelte/store';
 	import { getSupabaseBrowserClient } from '$lib/supabase';
-	import { mergeProgress, loadProgressFromLocalStorage } from '$lib/engine/progress-merge';
-	import { progress, STORAGE_USER_KEY, resetProgress } from '$lib/engine/progress';
+	import { progress } from '$lib/engine/progress';
+	import {
+		clearLocalUserState,
+		localDataOwner,
+		progressFromSavedRow,
+		reconcileProgressForUser,
+		reconcileProgressOnLoad
+	} from '$lib/components/local-user-state';
 	import {
 		MAX_CELL_CLOCK_SKEW_MS,
 		MAX_CELL_SCHEDULE_KEYS,
@@ -16,19 +22,13 @@
 	import {
 		syncBadgesToSupabase,
 		loadBadgesFromSupabase,
-		recomputeProgressBasedBadges,
-		clearBadges
+		recomputeProgressBasedBadges
 	} from '$lib/engine/achievements';
-	import { syncStreakToSupabase, loadStreakFromSupabase, clearStreak } from '$lib/engine/streak';
-	import {
-		syncMistakesToSupabase,
-		loadMistakesFromSupabase,
-		clearMistakes
-	} from '$lib/engine/mistakes';
+	import { syncStreakToSupabase, loadStreakFromSupabase } from '$lib/engine/streak';
+	import { syncMistakesToSupabase, loadMistakesFromSupabase } from '$lib/engine/mistakes';
 	import { getGuestSessions, clearGuestSessions } from '$lib/engine/guest-sessions';
-	import { clearDeckProgress, syncDeckProgress } from '$lib/engine/deck-progress';
+	import { syncDeckProgress } from '$lib/engine/deck-progress';
 	import { clearGuestId } from '$lib/engine/guest-id';
-	import { clearMasteryCelebrations } from '$lib/engine/mastery-celebrations';
 	import { addPracticeDays } from '$lib/engine/achievements';
 	import type { SupabaseClient } from '@supabase/supabase-js';
 	import type { Progress, CaseScore, CellSchedule, Difficulty } from '$lib/types';
@@ -62,7 +62,8 @@
 
 	async function syncBadgesAndStreaks(
 		client: ReturnType<typeof getSupabaseBrowserClient>,
-		userId: string
+		userId: string,
+		localIsOwnedByUser: boolean
 	): Promise<void> {
 		if (badgeStreakSyncedUserId === userId) return;
 		if (badgeStreakSyncInFlight) {
@@ -75,7 +76,11 @@
 				// account's. When it does, pushing it straight back would rewrite
 				// the same rows on every page load, so the push is only the
 				// fallback for a load that got nothing.
-				const badgesLoaded = await loadBadgesFromSupabase(client, userId);
+				// `localIsOwnedByUser`: the local streak and badges are this learner's
+				// (or a guest's being adopted) and are kept alongside the account's;
+				// another account's leftovers were cleared before this ran.
+				const opts = { localIsOwnedByUser };
+				const badgesLoaded = await loadBadgesFromSupabase(client, userId, opts);
 				// Backfill context-free badges (centurion, case_cracker, etc.) from
 				// server-loaded progress so badges aren't lost when localStorage was
 				// empty / cleared but progress lives on the server.
@@ -83,7 +88,7 @@
 				const proxy = lastSession ? `${lastSession}T00:00:00.000Z` : undefined;
 				recomputeProgressBasedBadges(client, proxy);
 				if (!badgesLoaded) await syncBadgesToSupabase(client);
-				if (!(await loadStreakFromSupabase(client))) await syncStreakToSupabase(client);
+				if (!(await loadStreakFromSupabase(client, opts))) await syncStreakToSupabase(client);
 				if (!(await loadMistakesFromSupabase(client, userId))) {
 					await syncMistakesToSupabase(client, userId);
 				}
@@ -247,14 +252,72 @@
 		}
 	}
 
-	function clearProgress(): void {
-		resetProgress();
-		clearStreak();
-		clearMistakes();
-		clearBadges();
-		clearMasteryCelebrations();
-		clearDeckProgress();
+	/**
+	 * Save a reconciled progress to the account's row. Only called when the
+	 * reconcile produced something the row does not already hold, so an
+	 * ordinary page load writes nothing. `rowExists` false uploads a first row.
+	 */
+	async function persistReconciledProgress(
+		client: SupabaseClient,
+		userId: string,
+		merged: Progress,
+		rowExists: boolean
+	): Promise<void> {
+		const row = {
+			level: merged.level,
+			case_scores: merged.caseScores,
+			paradigm_scores: merged.paradigmScores,
+			lemma_scores: merged.lemmaScores,
+			last_session: merged.lastSession,
+			longest_answer_streak: merged.longestStreak,
+			updated_at: new Date().toISOString()
+		};
+		const { error } = rowExists
+			? await client.from('user_progress').update(row).eq('user_id', userId)
+			: await client
+					.from('user_progress')
+					.upsert({ user_id: userId, ...row }, { onConflict: 'user_id' });
+		if (error) {
+			console.error('Failed to save reconciled progress; the next sync sends it again:', error);
+		}
+		// The cells go through the locked per-cell merge like every other write
+		// of the schedule, never a wholesale column write.
+		await mergeRemoteCells(client, merged.cellSchedule ?? {});
 	}
+
+	/** Forget the previous learner on this device and in this component's own bookkeeping. */
+	function forgetLocalUser(): void {
+		lastMergedUserId = null;
+		badgeStreakSyncedUserId = null;
+		clearLocalUserState();
+		posthog.reset();
+	}
+
+	// The server-provided user, as last seen. When it goes from one account to
+	// none or to another (a sign-out or switch this tab learns of through its
+	// data, not through an auth event), the local copy is the previous
+	// learner's and must go before anything can merge it. `undefined` until
+	// the first run, so a plain page load clears nothing here.
+	let seenServerUserId: string | null | undefined = undefined;
+	$effect(() => {
+		const current = page.data.user?.id ?? null;
+		const previous = seenServerUserId;
+		seenServerUserId = current;
+		if (previous === undefined || previous === null || previous === current) return;
+		if (current !== null) {
+			// The auth handler may already have reconciled the new account.
+			if (lastMergedUserId !== current) forgetLocalUser();
+			return;
+		}
+		// Prerendered pages carry no user in their data even for a signed-in
+		// visitor, so "no user" is only believed once this browser has no
+		// session either.
+		void getSupabaseBrowserClient()
+			.auth.getSession()
+			.then(({ data }: { data: { session: unknown } }) => {
+				if (data.session === null && seenServerUserId === null) forgetLocalUser();
+			});
+	});
 
 	onMount(() => {
 		initPostHog();
@@ -267,83 +330,27 @@
 		window.addEventListener('online', goOnline);
 
 		const pageData = page.data;
-		const spRaw = pageData.savedProgress;
-		const spLevel = spRaw?.level;
-		if (pageData.user && spRaw && isDifficulty(spLevel)) {
-			const serverProgress: Progress = {
-				level: spLevel,
-				caseScores: spRaw.case_scores,
-				paradigmScores: spRaw.paradigm_scores,
-				lemmaScores: spRaw.lemma_scores ?? {},
-				cellSchedule: spRaw.cell_schedule,
-				lastSession: spRaw.last_session,
-				longestStreak: spRaw.longest_answer_streak ?? 0
-			};
-			const localProgress = loadProgressFromLocalStorage();
-			const storedUserId = localStorage.getItem(STORAGE_USER_KEY);
-			const isOrphanedFromOtherUser =
-				storedUserId !== null && storedUserId !== '' && storedUserId !== pageData.user.id;
-
+		const serverProgress = progressFromSavedRow(pageData.savedProgress);
+		if (pageData.user && serverProgress) {
 			const initSupabase = getSupabaseBrowserClient();
-
 			const mergedUserId = pageData.user.id;
 
-			if (localProgress && hasAnyProgress(localProgress) && !isOrphanedFromOtherUser) {
-				// Merge local guest progress with server progress
-				const merged = mergeProgress(localProgress, serverProgress);
-				progress.set(merged);
-				// Persist the merged result back to Supabase so the guest-accumulated
-				// case/paradigm scores are not lost on the next sign-in from another
-				// device. The SIGNED_IN auth handler below is short-circuited by
-				// lastMergedUserId, so this onMount branch must push the merge itself.
-				// If the update fails, retry via upsert on the next drill result by
-				// leaving the in-memory store dirty — the progress store's own
-				// debounced sync will pick it up.
-				void (async () => {
-					const { error: mergeUpdateError } = await initSupabase
-						.from('user_progress')
-						.update({
-							level: merged.level,
-							case_scores: merged.caseScores,
-							paradigm_scores: merged.paradigmScores,
-							lemma_scores: merged.lemmaScores,
-							last_session: merged.lastSession,
-							longest_answer_streak: merged.longestStreak,
-							updated_at: new Date().toISOString()
-						})
-						.eq('user_id', mergedUserId);
-					await mergeRemoteCells(initSupabase, merged.cellSchedule);
-					if (mergeUpdateError) {
-						console.error(
-							'Failed to persist merged guest progress; will retry on next sync:',
-							mergeUpdateError
-						);
-						// Nudge the store so its debounced syncToSupabase re-flushes with the merge.
-						progress.set(merged);
-					}
-				})();
-			} else {
-				progress.set(serverProgress);
-				// Local data belongs to a different user — discard it so badges,
-				// streaks, and mistakes from the previous account don't bleed into
-				// this one. syncBadgesAndStreaks below will then load clean server
-				// data (empty for a brand-new account).
-				if (isOrphanedFromOtherUser) {
-					clearStreak();
-					clearMistakes();
-					clearBadges();
-					clearMasteryCelebrations();
-					clearDeckProgress();
-				}
+			// The one place local and account progress meet on a page load (the
+			// home page asks for the same reconcile just before, for its first
+			// question, and gets this outcome). Guest data is adopted, the
+			// learner's own copy is reconciled, another account's is discarded.
+			const outcome = reconcileProgressOnLoad(mergedUserId, serverProgress);
+			// Most loads change nothing: skip the row update and the RPC then.
+			if (outcome.needsWrite) {
+				void persistReconciledProgress(initSupabase, mergedUserId, outcome.progress, true);
 			}
-			localStorage.setItem(STORAGE_USER_KEY, pageData.user.id);
-			lastMergedUserId = pageData.user.id;
-			posthog.identify(pageData.user.id);
+			lastMergedUserId = mergedUserId;
+			posthog.identify(mergedUserId);
 
 			// Sync badges and streaks on initial page load for logged-in users.
 			// Guarded by badgeStreakSyncedUserId so the SIGNED_IN auth handler
 			// below doesn't race this path on a fresh sign-in.
-			void syncBadgesAndStreaks(initSupabase, pageData.user.id);
+			void syncBadgesAndStreaks(initSupabase, mergedUserId, outcome.localIsOwnedByUser);
 
 			// Upload any guest-mode per-day session data captured before sign-up
 			// (heatmap / streak fix) and seed the local practice-days set from
@@ -358,117 +365,64 @@
 
 		const supabase = getSupabaseBrowserClient();
 
+		// The user the server data was loaded for. Server loads are re-run only
+		// when an auth event says someone else is signed in now (or no one):
+		// INITIAL_SESSION for the same state and TOKEN_REFRESHED change nothing
+		// the server would answer differently, and re-running every load on each
+		// of them cost every guest page view a second leaderboard query.
+		let loadedForUserId: string | null = pageData.user?.id ?? null;
+
 		const {
 			data: { subscription }
 		} = supabase.auth.onAuthStateChange(
 			async (_event: string, session: { user?: { id: string } } | null) => {
+				const sessionUserId = session?.user?.id ?? null;
 				const isSignIn =
-					_event === 'SIGNED_IN' || (_event === 'INITIAL_SESSION' && !!session?.user);
+					_event === 'SIGNED_IN' || (_event === 'INITIAL_SESSION' && sessionUserId !== null);
 				// Only treat an explicit SIGNED_OUT as sign-out. INITIAL_SESSION
 				// without a user fires on every guest page load and must NOT
 				// clobber guest-mode localStorage progress.
 				const isSignOut = _event === 'SIGNED_OUT';
 
-				if (isSignIn) {
-					const userId = session?.user?.id ?? '';
-					if (!userId || userId === lastMergedUserId) return;
-
+				if (isSignIn && sessionUserId !== null && sessionUserId !== lastMergedUserId) {
+					const userId = sessionUserId;
 					try {
-						const storedUserId = localStorage.getItem(STORAGE_USER_KEY);
-						const localProgress = loadProgressFromLocalStorage();
-
-						// If localStorage progress belongs to a different signed-in user,
-						// discard it so the new account doesn't inherit someone else's stats.
-						const isOrphanedFromOtherUser =
-							storedUserId !== null && storedUserId !== '' && storedUserId !== userId;
-
-						const usableLocalProgress =
-							localProgress && hasAnyProgress(localProgress) && !isOrphanedFromOtherUser
-								? localProgress
-								: null;
-
 						const { data: remoteData, error: selectError } = await supabase
 							.from('user_progress')
 							.select('*')
 							.maybeSingle();
 
+						const remoteProgress =
+							!selectError && isRecord(remoteData) ? parseRemoteProgress(remoteData) : null;
+						// A row that could not be read or understood is never
+						// overwritten from here; a missing row gets the local copy.
+						const rowUnreadable =
+							selectError !== null || (isRecord(remoteData) && remoteProgress === null);
 						if (selectError) {
 							console.error('Failed to fetch remote progress:', selectError);
-						} else if (usableLocalProgress && remoteData) {
-							// Both local and remote exist — merge them
-							const remoteProgress = isRecord(remoteData) ? parseRemoteProgress(remoteData) : null;
-
-							if (remoteProgress) {
-								const merged = mergeProgress(usableLocalProgress, remoteProgress);
-
-								const { error: updateError } = await supabase
-									.from('user_progress')
-									.update({
-										level: merged.level,
-										case_scores: merged.caseScores,
-										paradigm_scores: merged.paradigmScores,
-										lemma_scores: merged.lemmaScores,
-										last_session: merged.lastSession,
-										longest_answer_streak: merged.longestStreak,
-										updated_at: new Date().toISOString()
-									})
-									.eq('user_id', userId);
-								await mergeRemoteCells(supabase, merged.cellSchedule);
-
-								if (updateError) {
-									console.error('Failed to update merged progress:', updateError);
-								}
-
-								progress.set(merged);
-							} else {
-								console.error('Remote progress data has unexpected shape, skipping merge');
-							}
-						} else if (usableLocalProgress) {
-							// Guest progress exists but no remote row — upload it
-							const { error: insertError } = await supabase.from('user_progress').upsert(
-								{
-									user_id: userId,
-									level: usableLocalProgress.level,
-									case_scores: usableLocalProgress.caseScores,
-									paradigm_scores: usableLocalProgress.paradigmScores,
-									lemma_scores: usableLocalProgress.lemmaScores,
-									last_session: usableLocalProgress.lastSession,
-									longest_answer_streak: usableLocalProgress.longestStreak,
-									updated_at: new Date().toISOString()
-								},
-								{ onConflict: 'user_id' }
-							);
-
-							if (insertError) {
-								console.error('Failed to upload local progress:', insertError);
-							}
-							// The row exists from the auth trigger even before the upsert, so
-							// the cells go through the same locked per-cell merge as every
-							// other write rather than a wholesale column write.
-							await mergeRemoteCells(supabase, usableLocalProgress.cellSchedule);
-
-							progress.set(usableLocalProgress);
-						} else if (remoteData) {
-							// No usable local progress — load from Supabase
-							const parsed = isRecord(remoteData) ? parseRemoteProgress(remoteData) : null;
-							if (parsed) {
-								progress.set(parsed);
-							} else {
-								console.error('Remote progress data has unexpected shape, using defaults');
-								clearProgress();
-							}
-						} else {
-							// New user, no local guest progress — start fresh
-							clearProgress();
+						} else if (rowUnreadable) {
+							console.error('Remote progress data has unexpected shape, skipping merge');
 						}
 
-						localStorage.setItem(STORAGE_USER_KEY, userId);
+						// Guest data is adopted (mergeProgress), the learner's own copy
+						// reconciled, and data stamped with another account discarded
+						// along with that account's streak, badges and mistakes.
+						const outcome = reconcileProgressForUser(userId, remoteProgress);
 						lastMergedUserId = userId;
+						if (outcome.needsWrite && !rowUnreadable) {
+							await persistReconciledProgress(
+								supabase,
+								userId,
+								outcome.progress,
+								remoteProgress !== null
+							);
+						}
+
 						posthog.identify(userId);
 
 						// Sync badges and streaks with Supabase (merge local + remote).
 						// Deduped against onMount's initial sync via badgeStreakSyncedUserId.
-						await syncBadgesAndStreaks(supabase, userId);
+						await syncBadgesAndStreaks(supabase, userId, outcome.localIsOwnedByUser);
 
 						// Upload guest-mode session data (heatmap accuracy) and seed
 						// the local practice-days set so Week Warrior's day-streak
@@ -481,19 +435,36 @@
 				}
 
 				if (isSignOut) {
-					lastMergedUserId = null;
-					badgeStreakSyncedUserId = null;
-					localStorage.removeItem(STORAGE_USER_KEY);
-					clearProgress();
-					posthog.reset();
+					forgetLocalUser();
+				} else if (
+					_event === 'INITIAL_SESSION' &&
+					sessionUserId === null &&
+					!page.data.user &&
+					localDataOwner() !== null
+				) {
+					// Neither the server nor this client has a session, yet the local data is stamped with an account: its
+					// owner signed out through the form (a full page load, so no
+					// SIGNED_OUT ever fired here) or the session ran out. It must not
+					// be left for the next person, nor be adopted as guest data.
+					forgetLocalUser();
 				}
 
-				// Refresh server data (user session) — guard against router not
-				// being ready during INITIAL_SESSION which fires in onMount.
-				try {
-					invalidateAll();
-				} catch {
-					// Router not yet initialized; safe to ignore.
+				// Refresh server data only when who is signed in actually changed.
+				// An INITIAL_SESSION without a user says nothing the server (which
+				// read the cookie itself) does not already know.
+				const tellsWhoIsSignedIn =
+					_event === 'SIGNED_IN' ||
+					_event === 'SIGNED_OUT' ||
+					(_event === 'INITIAL_SESSION' && sessionUserId !== null);
+				if (tellsWhoIsSignedIn && sessionUserId !== loadedForUserId) {
+					loadedForUserId = sessionUserId;
+					// Guard against the router not being ready during
+					// INITIAL_SESSION, which fires in onMount.
+					try {
+						invalidateAll();
+					} catch {
+						// Router not yet initialized; safe to ignore.
+					}
 				}
 			}
 		);
@@ -504,13 +475,6 @@
 			window.removeEventListener('online', goOnline);
 		};
 	});
-
-	function hasAnyProgress(p: {
-		caseScores: Record<string, unknown>;
-		paradigmScores?: Record<string, unknown>;
-	}): boolean {
-		return Object.keys(p.caseScores).length > 0;
-	}
 </script>
 
 <div class="flex min-h-screen flex-col">

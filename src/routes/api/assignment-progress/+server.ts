@@ -1,13 +1,130 @@
 import { json } from '@sveltejs/kit';
-import { createClient } from '@supabase/supabase-js';
-import { Resend } from 'resend';
-import { env } from '$env/dynamic/public';
-import { env as privateEnv } from '$env/dynamic/private';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Resend } from 'resend';
+import { resolveUserEmails } from '$lib/server/auth-users';
+import { escapeHtml } from '$lib/server/escape-html';
 import { loadAssignmentConfig } from '$lib/server/student-assignments';
+import {
+	createAdminClient,
+	createMailer,
+	runInBackground
+} from '../../classes/class-notify.server';
 import type { RequestHandler } from './$types';
+
+/**
+ * Largest request body accepted. A legitimate request is one answer plus, from
+ * older clients, up to 20 recent mistakes: a few kilobytes.
+ */
+const MAX_BODY_BYTES = 32 * 1024;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_CASE_KEYS: ReadonlySet<string> = new Set([
+	'nom',
+	'gen',
+	'dat',
+	'acc',
+	'voc',
+	'loc',
+	'ins'
+]);
+const VALID_NUMBER_KEYS: ReadonlySet<string> = new Set(['sg', 'pl']);
+
+/** Longest value kept for each string field of a stored mistake. */
+const MISTAKE_FIELD_LIMITS = {
+	word: 100,
+	expectedForm: 200,
+	givenAnswer: 200,
+	case: 20,
+	number: 20,
+	sentence: 500,
+	drillType: 40,
+	correctParadigm: 40,
+	userParadigm: 40,
+	correctCase: 20,
+	userCase: 20,
+	prompt: 500
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface AssignmentMistake {
+	word: string;
+	expectedForm: string;
+	givenAnswer: string;
+	case: string;
+	number: string;
+	sentence?: string;
+	drillType?: string;
+	correctParadigm?: string;
+	userParadigm?: string;
+	correctCase?: string;
+	userCase?: string | null;
+	paradigmCorrect?: boolean;
+	caseCorrect?: boolean | null;
+	formCorrect?: boolean;
+	prompt?: string;
+}
+
+/**
+ * One client-reported mistake, reduced to the known fields with every string
+ * clipped to its limit. Null when the required fields are missing.
+ */
+function parseMistake(m: unknown): AssignmentMistake | null {
+	if (
+		!isRecord(m) ||
+		typeof m.word !== 'string' ||
+		typeof m.expectedForm !== 'string' ||
+		typeof m.givenAnswer !== 'string' ||
+		typeof m.case !== 'string' ||
+		typeof m.number !== 'string'
+	) {
+		return null;
+	}
+	const L = MISTAKE_FIELD_LIMITS;
+	const entry: AssignmentMistake = {
+		word: m.word.slice(0, L.word),
+		expectedForm: m.expectedForm.slice(0, L.expectedForm),
+		givenAnswer: m.givenAnswer.slice(0, L.givenAnswer),
+		case: m.case.slice(0, L.case),
+		number: m.number.slice(0, L.number)
+	};
+	if (typeof m.sentence === 'string') entry.sentence = m.sentence.slice(0, L.sentence);
+	if (typeof m.drillType === 'string') entry.drillType = m.drillType.slice(0, L.drillType);
+	if (typeof m.correctParadigm === 'string') {
+		entry.correctParadigm = m.correctParadigm.slice(0, L.correctParadigm);
+	}
+	if (typeof m.userParadigm === 'string') {
+		entry.userParadigm = m.userParadigm.slice(0, L.userParadigm);
+	}
+	if (typeof m.correctCase === 'string') entry.correctCase = m.correctCase.slice(0, L.correctCase);
+	if (typeof m.userCase === 'string') entry.userCase = m.userCase.slice(0, L.userCase);
+	else if (m.userCase === null) entry.userCase = null;
+	if (typeof m.paradigmCorrect === 'boolean') entry.paradigmCorrect = m.paradigmCorrect;
+	if (typeof m.caseCorrect === 'boolean') entry.caseCorrect = m.caseCorrect;
+	else if (m.caseCorrect === null) entry.caseCorrect = null;
+	if (typeof m.formCorrect === 'boolean') entry.formCorrect = m.formCorrect;
+	if (typeof m.prompt === 'string') entry.prompt = m.prompt.slice(0, L.prompt);
+	return entry;
+}
+
+/**
+ * The newest valid mistake in `recentMistakes`, or null.
+ *
+ * At most one mistake is recorded per answer. Current clients send only what
+ * they have not sent yet; older ones resend their whole recent list (up to 20)
+ * with every answer, which used to be appended wholesale and filled the stored
+ * list with repeats. The database function skips the entry when it is already
+ * the last one stored, so a resent list adds nothing.
+ */
+function newestMistake(recentMistakes: unknown): AssignmentMistake | null {
+	if (!Array.isArray(recentMistakes)) return null;
+	for (let i = recentMistakes.length - 1; i >= 0 && i >= recentMistakes.length - 20; i--) {
+		const parsed = parseMistake(recentMistakes[i]);
+		if (parsed) return parsed;
+	}
+	return null;
 }
 
 export const GET: RequestHandler = async ({ locals, url }) => {
@@ -28,7 +145,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	return json(result.config);
 };
 
-export const POST: RequestHandler = async ({ request, locals, url }) => {
+export const POST: RequestHandler = async ({ request, locals, url, platform }) => {
 	const user = locals.user;
 	if (!user) {
 		return json({ error: 'Not authenticated' }, { status: 401 });
@@ -44,9 +161,19 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ error: 'Content-Type must be application/json' }, { status: 400 });
 	}
 
+	const declaredLength = Number(request.headers.get('content-length') ?? '0');
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+		return json({ error: 'Request body too large' }, { status: 413 });
+	}
+
 	let body: unknown;
 	try {
-		body = JSON.parse(await request.text());
+		const text = await request.text();
+		// Each UTF-16 code unit is at least one byte, so this never under-counts.
+		if (text.length > MAX_BODY_BYTES) {
+			return json({ error: 'Request body too large' }, { status: 413 });
+		}
+		body = JSON.parse(text);
 	} catch {
 		return json({ error: 'Invalid JSON' }, { status: 400 });
 	}
@@ -57,359 +184,291 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	const assignmentId = body['assignmentId'];
 	const correct = body['correct'];
-	const recentMistakes = body['recentMistakes'];
 	const caseKey = body['caseKey'];
 	const numberKey = body['numberKey'];
 
 	if (typeof assignmentId !== 'string' || assignmentId.length === 0) {
 		return json({ error: 'assignmentId is required and must be a string' }, { status: 400 });
 	}
+	if (!UUID_PATTERN.test(assignmentId)) {
+		return json({ error: 'Assignment not found' }, { status: 404 });
+	}
 
 	if (typeof correct !== 'boolean') {
 		return json({ error: 'correct is required and must be a boolean' }, { status: 400 });
 	}
 
-	const validCaseKey = typeof caseKey === 'string' ? caseKey : null;
-	const validNumberKey = typeof numberKey === 'string' ? numberKey : null;
+	// Unknown keys are dropped rather than rejected: the answer still counts
+	// toward the totals, it just is not attributed to a case.
+	const validCaseKey = typeof caseKey === 'string' && VALID_CASE_KEYS.has(caseKey) ? caseKey : null;
+	const validNumberKey =
+		typeof numberKey === 'string' && VALID_NUMBER_KEYS.has(numberKey) ? numberKey : null;
 
-	// Validate recentMistakes if provided: must be an array of mistake objects (max 20)
-	let validatedMistakes: Array<{
-		word: string;
-		expectedForm: string;
-		givenAnswer: string;
-		case: string;
-		number: string;
-		sentence?: string;
-		drillType?: string;
-		correctParadigm?: string;
-		userParadigm?: string;
-		correctCase?: string;
-		userCase?: string | null;
-		paradigmCorrect?: boolean;
-		caseCorrect?: boolean | null;
-		formCorrect?: boolean;
-		prompt?: string;
-	}> | null = null;
+	// One atomic call (migration 043): membership check, counters, per-case
+	// scores, the mistake and completion, all under the row's lock.
+	const { data: recorded, error: recordError } = await locals.supabase.rpc(
+		'record_assignment_answer',
+		{
+			p_assignment_id: assignmentId,
+			p_correct: correct,
+			p_case_key: validCaseKey,
+			p_number_key: validNumberKey,
+			p_mistake: newestMistake(body['recentMistakes'])
+		}
+	);
 
-	if (Array.isArray(recentMistakes)) {
-		validatedMistakes = [];
-		for (const m of recentMistakes.slice(-20)) {
-			if (
-				isRecord(m) &&
-				typeof m.word === 'string' &&
-				typeof m.expectedForm === 'string' &&
-				typeof m.givenAnswer === 'string' &&
-				typeof m.case === 'string' &&
-				typeof m.number === 'string'
-			) {
-				const entry: (typeof validatedMistakes)[number] = {
-					word: m.word,
-					expectedForm: m.expectedForm,
-					givenAnswer: m.givenAnswer,
-					case: m.case,
-					number: m.number
-				};
-				if (typeof m.sentence === 'string') entry.sentence = m.sentence;
-				if (typeof m.drillType === 'string') entry.drillType = m.drillType;
-				if (typeof m.correctParadigm === 'string') entry.correctParadigm = m.correctParadigm;
-				if (typeof m.userParadigm === 'string') entry.userParadigm = m.userParadigm;
-				if (typeof m.correctCase === 'string') entry.correctCase = m.correctCase;
-				if (typeof m.userCase === 'string') entry.userCase = m.userCase;
-				else if (m.userCase === null) entry.userCase = null;
-				if (typeof m.paradigmCorrect === 'boolean') entry.paradigmCorrect = m.paradigmCorrect;
-				if (typeof m.caseCorrect === 'boolean') entry.caseCorrect = m.caseCorrect;
-				else if (m.caseCorrect === null) entry.caseCorrect = null;
-				if (typeof m.formCorrect === 'boolean') entry.formCorrect = m.formCorrect;
-				if (typeof m.prompt === 'string') entry.prompt = m.prompt;
-				validatedMistakes.push(entry);
-			}
+	if (recordError) {
+		switch (recordError.code) {
+			case 'P0002':
+				return json({ error: 'Assignment not found' }, { status: 404 });
+			case '42501':
+				return json({ error: 'You are not a member of this class' }, { status: 403 });
+			case '28000':
+				return json({ error: 'Not authenticated' }, { status: 401 });
+			case '22023':
+				return json({ error: 'Invalid request' }, { status: 400 });
+			default:
+				console.error('assignment-progress: record_assignment_answer failed', recordError);
+				return json({ error: 'Failed to update assignment progress' }, { status: 500 });
 		}
 	}
 
-	const supabase = locals.supabase;
-
-	// Get the assignment and verify the student is a member of its class
-	const { data: assignmentData, error: assignmentError } = await supabase
-		.from('assignments')
-		.select('id, class_id, target_questions')
-		.eq('id', assignmentId)
-		.single();
-
+	const result: unknown = recorded;
 	if (
-		assignmentError ||
-		!isRecord(assignmentData) ||
-		typeof assignmentData.id !== 'string' ||
-		typeof assignmentData.class_id !== 'string' ||
-		typeof assignmentData.target_questions !== 'number'
+		!isRecord(result) ||
+		typeof result.questions_attempted !== 'number' ||
+		typeof result.questions_correct !== 'number'
 	) {
-		return json({ error: 'Assignment not found' }, { status: 404 });
-	}
-
-	const { data: membershipData, error: membershipError } = await supabase
-		.from('class_memberships')
-		.select('id')
-		.eq('class_id', assignmentData.class_id)
-		.eq('student_id', user.id)
-		.maybeSingle();
-
-	if (membershipError || !membershipData) {
-		return json({ error: 'You are not a member of this class' }, { status: 403 });
-	}
-
-	// Get existing progress
-	const { data: existingData } = await supabase
-		.from('assignment_progress')
-		.select('questions_attempted, questions_correct, completed_at, case_scores, mistakes')
-		.eq('assignment_id', assignmentId)
-		.eq('student_id', user.id)
-		.maybeSingle();
-
-	let existingAttempted = 0;
-	let existingCorrect = 0;
-	let existingCompletedAt: string | null = null;
-	const existingCaseScores: Record<string, { attempts: number; correct: number }> = {};
-
-	if (isRecord(existingData)) {
-		existingAttempted =
-			typeof existingData.questions_attempted === 'number' ? existingData.questions_attempted : 0;
-		existingCorrect =
-			typeof existingData.questions_correct === 'number' ? existingData.questions_correct : 0;
-		existingCompletedAt =
-			typeof existingData.completed_at === 'string' ? existingData.completed_at : null;
-		if (isRecord(existingData.case_scores)) {
-			for (const [key, val] of Object.entries(existingData.case_scores)) {
-				if (isRecord(val) && typeof val.attempts === 'number' && typeof val.correct === 'number') {
-					existingCaseScores[key] = { attempts: val.attempts, correct: val.correct };
-				}
-			}
-		}
-	}
-
-	const newAttempted = existingAttempted + 1;
-	const newCorrect = existingCorrect + (correct ? 1 : 0);
-
-	// Update per-case scores if case info was provided
-	if (validCaseKey) {
-		const scoreKey = validNumberKey ? `${validCaseKey}_${validNumberKey}` : validCaseKey;
-		const existing = existingCaseScores[scoreKey] ?? { attempts: 0, correct: 0 };
-		existingCaseScores[scoreKey] = {
-			attempts: existing.attempts + 1,
-			correct: existing.correct + (correct ? 1 : 0)
-		};
-	}
-
-	// Check completion: requires enough attempts
-	const isCompleted = newAttempted >= assignmentData.target_questions;
-
-	const now = new Date().toISOString();
-
-	const upsertPayload: Record<string, unknown> = {
-		assignment_id: assignmentId,
-		student_id: user.id,
-		questions_attempted: newAttempted,
-		questions_correct: newCorrect,
-		case_scores: existingCaseScores,
-		completed_at: isCompleted ? (existingCompletedAt ?? now) : null,
-		updated_at: now
-	};
-
-	// Append new mistakes to existing ones (keep last 50)
-	if (validatedMistakes !== null && validatedMistakes.length > 0) {
-		const existingMistakes: unknown[] =
-			isRecord(existingData) && Array.isArray(existingData.mistakes) ? existingData.mistakes : [];
-		const merged = [...existingMistakes, ...validatedMistakes].slice(-50);
-		upsertPayload.mistakes = merged;
-	}
-
-	const { error: upsertError } = await supabase
-		.from('assignment_progress')
-		.upsert(upsertPayload, { onConflict: 'assignment_id,student_id' });
-
-	if (upsertError) {
+		console.error('assignment-progress: unexpected record_assignment_answer result', result);
 		return json({ error: 'Failed to update assignment progress' }, { status: 500 });
 	}
 
-	// If this student just completed the assignment, check if ALL students are now done
-	const justCompleted = isCompleted && existingCompletedAt === null;
-	if (justCompleted) {
-		const apiKey = privateEnv.RESEND_API_KEY;
-		const supabaseUrl = env.PUBLIC_SUPABASE_URL;
-		const serviceRoleKey = privateEnv.SUPABASE_SERVICE_ROLE_KEY;
-
-		if (apiKey && supabaseUrl && serviceRoleKey) {
-			// Fire-and-forget: send teacher notification if all students completed
-			const sendTeacherNotification = async () => {
-				try {
-					const adminClient = createClient(supabaseUrl, serviceRoleKey);
-					const classId = assignmentData.class_id;
-					const assignmentId = assignmentData.id;
-
-					// Check the all_completed_notified flag first to avoid duplicate work
-					const { data: flagData } = await adminClient
-						.from('assignments')
-						.select('all_completed_notified')
-						.eq('id', assignmentId)
-						.single();
-
-					if (
-						isRecord(flagData) &&
-						typeof flagData.all_completed_notified === 'boolean' &&
-						flagData.all_completed_notified
-					) {
-						return;
-					}
-
-					// Get all students in the class
-					const { data: membersData } = await adminClient
-						.from('class_memberships')
-						.select('student_id')
-						.eq('class_id', classId);
-
-					if (!Array.isArray(membersData) || membersData.length === 0) return;
-
-					const studentIds: string[] = [];
-					for (const m of membersData) {
-						if (isRecord(m) && typeof m.student_id === 'string') {
-							studentIds.push(m.student_id);
-						}
-					}
-					if (studentIds.length === 0) return;
-
-					// Get all progress rows for this assignment
-					const { data: allProgressData } = await adminClient
-						.from('assignment_progress')
-						.select('student_id, questions_attempted, questions_correct, completed_at')
-						.eq('assignment_id', assignmentId)
-						.in('student_id', studentIds);
-
-					const progressRows = Array.isArray(allProgressData) ? allProgressData : [];
-					const completedMap = new Map<string, { attempted: number; correct: number }>();
-
-					for (const p of progressRows) {
-						if (
-							isRecord(p) &&
-							typeof p.student_id === 'string' &&
-							typeof p.completed_at === 'string'
-						) {
-							const attempted =
-								typeof p.questions_attempted === 'number' ? p.questions_attempted : 0;
-							const correct = typeof p.questions_correct === 'number' ? p.questions_correct : 0;
-							completedMap.set(p.student_id, { attempted, correct });
-						}
-					}
-
-					// Check if every student has completed
-					const allCompleted = studentIds.every((id) => completedMap.has(id));
-					if (!allCompleted) return;
-
-					// Atomically set the flag — use a conditional update to prevent races
-					const { data: updateResult } = await adminClient
-						.from('assignments')
-						.update({ all_completed_notified: true })
-						.eq('id', assignmentId)
-						.eq('all_completed_notified', false)
-						.select('id')
-						.maybeSingle();
-
-					// If no row was updated, another request already claimed the notification
-					if (!isRecord(updateResult) || typeof updateResult.id !== 'string') {
-						return;
-					}
-
-					// Calculate average accuracy
-					let totalAccuracy = 0;
-					for (const { attempted, correct } of completedMap.values()) {
-						totalAccuracy += attempted > 0 ? (correct / attempted) * 100 : 0;
-					}
-					const avgAccuracy = Math.round(totalAccuracy / studentIds.length);
-
-					// Get assignment title and class info
-					const { data: fullAssignment } = await adminClient
-						.from('assignments')
-						.select('title, class_id')
-						.eq('id', assignmentId)
-						.single();
-
-					if (
-						!isRecord(fullAssignment) ||
-						typeof fullAssignment.title !== 'string' ||
-						typeof fullAssignment.class_id !== 'string'
-					) {
-						return;
-					}
-
-					const { data: classInfo } = await adminClient
-						.from('classes')
-						.select('name, teacher_id')
-						.eq('id', fullAssignment.class_id)
-						.single();
-
-					if (
-						!isRecord(classInfo) ||
-						typeof classInfo.name !== 'string' ||
-						typeof classInfo.teacher_id !== 'string'
-					) {
-						return;
-					}
-
-					// Get teacher email
-					const { data: teacherData } = await adminClient.auth.admin.getUserById(
-						classInfo.teacher_id
-					);
-					if (!teacherData?.user || typeof teacherData.user.email !== 'string') {
-						return;
-					}
-
-					const teacherEmail = teacherData.user.email;
-					const resend = new Resend(apiKey);
-					const fromAddress = privateEnv.RESEND_FROM_EMAIL ?? 'Sklonuj <noreply@sklonuj.com>';
-					const siteOrigin = url.origin;
-					const assignmentLink = `${siteOrigin}/classes/${classId}/assignments/${assignmentId}`;
-
-					await resend.emails.send({
-						from: fromAddress,
-						to: [teacherEmail],
-						subject: `All students completed: ${fullAssignment.title} — ${classInfo.name}`,
-						html: `
-							<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
-								<h2>All Students Have Completed an Assignment!</h2>
-								<p>Every student in <strong>${classInfo.name}</strong> has finished <strong>${fullAssignment.title}</strong>.</p>
-								<table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
-									<tr>
-										<td style="padding: 8px 0; color: #6b7280;">Students</td>
-										<td style="padding: 8px 0; font-weight: bold;">${studentIds.length}</td>
-									</tr>
-									<tr>
-										<td style="padding: 8px 0; color: #6b7280;">Average Accuracy</td>
-										<td style="padding: 8px 0; font-weight: bold;">${avgAccuracy}%</td>
-									</tr>
-								</table>
-								<p>
-									<a href="${assignmentLink}" style="display: inline-block; padding: 12px 24px; background-color: #4f46e5; color: white; text-decoration: none; border-radius: 8px;">
-										View Assignment Details
-									</a>
-								</p>
-								<p style="color: #6b7280; font-size: 14px;">Or copy and paste this link into your browser:</p>
-								<p style="color: #6b7280; font-size: 14px;">${assignmentLink}</p>
-								<p style="margin-top: 24px; font-size: 12px; color: #666;">
-									<a href="${siteOrigin}/profile" style="color: #666;">Manage email preferences</a> &middot;
-									You're receiving this as the teacher of ${classInfo.name}
-								</p>
-							</div>
-						`
-					});
-				} catch {
-					// Fire-and-forget: silently ignore notification errors
-				}
-			};
-			sendTeacherNotification();
-		}
+	// If this answer completed the assignment for this student, the whole class
+	// may now be done: check, and email the teacher, after the response.
+	if (result.just_completed === true && typeof result.class_id === 'string') {
+		const classId = result.class_id;
+		runInBackground(platform, 'all-completed teacher notification', () =>
+			notifyTeacherIfAllCompleted(url.origin, classId, assignmentId)
+		);
 	}
 
-	// Return flat response matching what the frontend expects
+	// Flat response matching what the frontend expects
 	return json({
-		questions_attempted: newAttempted,
-		questions_correct: newCorrect,
-		completed_at: isCompleted ? (existingCompletedAt ?? now) : null
+		questions_attempted: result.questions_attempted,
+		questions_correct: result.questions_correct,
+		completed_at: typeof result.completed_at === 'string' ? result.completed_at : null
 	});
 };
+
+/**
+ * Emails the teacher once when every current student of the class has
+ * completed the assignment, unless the teacher turned class emails off
+ * (`profiles.teacher_email_updates`).
+ *
+ * `all_completed_notified` is what makes it once. It is claimed with a
+ * conditional update just before sending, so two students finishing together
+ * cannot both send, and released again if the send fails, so the flag only
+ * stays set for an email that actually went out.
+ */
+async function notifyTeacherIfAllCompleted(
+	siteOrigin: string,
+	classId: string,
+	assignmentId: string
+): Promise<void> {
+	const mailer = createMailer();
+	const adminClient = createAdminClient();
+	if (!mailer || !adminClient) return;
+
+	const [assignmentResult, classResult, membersResult, progressResult] = await Promise.all([
+		adminClient
+			.from('assignments')
+			.select('title, class_id, all_completed_notified')
+			.eq('id', assignmentId)
+			.maybeSingle(),
+		adminClient.from('classes').select('name, teacher_id').eq('id', classId).maybeSingle(),
+		adminClient.from('class_memberships').select('student_id').eq('class_id', classId),
+		adminClient
+			.from('assignment_progress')
+			.select('student_id, questions_attempted, questions_correct, completed_at')
+			.eq('assignment_id', assignmentId)
+	]);
+
+	const queryError =
+		assignmentResult.error ?? classResult.error ?? membersResult.error ?? progressResult.error;
+	if (queryError) {
+		throw new Error(`could not load class completion state: ${queryError.message}`);
+	}
+
+	const assignment: unknown = assignmentResult.data;
+	if (
+		!isRecord(assignment) ||
+		typeof assignment.title !== 'string' ||
+		assignment.class_id !== classId ||
+		assignment.all_completed_notified !== false
+	) {
+		return;
+	}
+
+	const classInfo: unknown = classResult.data;
+	if (
+		!isRecord(classInfo) ||
+		typeof classInfo.name !== 'string' ||
+		typeof classInfo.teacher_id !== 'string'
+	) {
+		return;
+	}
+	const teacherId = classInfo.teacher_id;
+
+	const studentIds: string[] = [];
+	for (const m of membersResult.data ?? []) {
+		if (isRecord(m) && typeof m.student_id === 'string') studentIds.push(m.student_id);
+	}
+	if (studentIds.length === 0) return;
+
+	const completed = new Map<string, { attempted: number; correct: number }>();
+	for (const p of progressResult.data ?? []) {
+		if (isRecord(p) && typeof p.student_id === 'string' && typeof p.completed_at === 'string') {
+			completed.set(p.student_id, {
+				attempted: typeof p.questions_attempted === 'number' ? p.questions_attempted : 0,
+				correct: typeof p.questions_correct === 'number' ? p.questions_correct : 0
+			});
+		}
+	}
+	// Only the current roster counts; rows of students who left are ignored.
+	if (!studentIds.every((id) => completed.has(id))) return;
+
+	const [profileResult, emailById] = await Promise.all([
+		adminClient.from('profiles').select('teacher_email_updates').eq('id', teacherId).maybeSingle(),
+		resolveUserEmails(adminClient, [teacherId])
+	]);
+	if (profileResult.error) {
+		throw new Error(`could not load teacher email preference: ${profileResult.error.message}`);
+	}
+	const teacherProfile: unknown = profileResult.data;
+	if (isRecord(teacherProfile) && teacherProfile.teacher_email_updates === false) return;
+
+	const teacherEmail = emailById.get(teacherId);
+	if (!teacherEmail) {
+		console.error(`assignment-progress: no email found for teacher ${teacherId}`);
+		return;
+	}
+
+	let totalAccuracy = 0;
+	for (const id of studentIds) {
+		const row = completed.get(id);
+		if (row && row.attempted > 0) totalAccuracy += (row.correct / row.attempted) * 100;
+	}
+	const avgAccuracy = Math.round(totalAccuracy / studentIds.length);
+
+	const { data: claimed, error: claimError } = await adminClient
+		.from('assignments')
+		.update({ all_completed_notified: true })
+		.eq('id', assignmentId)
+		.eq('all_completed_notified', false)
+		.select('id')
+		.maybeSingle();
+	if (claimError) {
+		throw new Error(`could not claim the all-completed notification: ${claimError.message}`);
+	}
+	// No row: another request claimed it first.
+	if (!isRecord(claimed)) return;
+
+	const sent = await sendAllCompletedEmail(mailer.resend, {
+		fromAddress: mailer.fromAddress,
+		teacherEmail,
+		siteOrigin,
+		classId,
+		assignmentId,
+		className: classInfo.name,
+		assignmentTitle: assignment.title,
+		studentCount: studentIds.length,
+		avgAccuracy
+	});
+
+	if (!sent) {
+		await releaseNotificationClaim(adminClient, assignmentId);
+	}
+}
+
+async function releaseNotificationClaim(
+	adminClient: SupabaseClient,
+	assignmentId: string
+): Promise<void> {
+	const { error } = await adminClient
+		.from('assignments')
+		.update({ all_completed_notified: false })
+		.eq('id', assignmentId);
+	if (error) {
+		console.error(
+			`assignment-progress: could not release the all-completed claim for ${assignmentId}`,
+			error
+		);
+	}
+}
+
+interface AllCompletedEmail {
+	fromAddress: string;
+	teacherEmail: string;
+	siteOrigin: string;
+	classId: string;
+	assignmentId: string;
+	className: string;
+	assignmentTitle: string;
+	studentCount: number;
+	avgAccuracy: number;
+}
+
+/** Returns whether Resend accepted the email. Every interpolated value is escaped. */
+async function sendAllCompletedEmail(resend: Resend, email: AllCompletedEmail): Promise<boolean> {
+	const assignmentLink = escapeHtml(
+		`${email.siteOrigin}/classes/${encodeURIComponent(email.classId)}/assignments/${encodeURIComponent(email.assignmentId)}`
+	);
+	const profileLink = escapeHtml(`${email.siteOrigin}/profile`);
+	const className = escapeHtml(email.className);
+	const assignmentTitle = escapeHtml(email.assignmentTitle);
+	const studentCount = escapeHtml(String(email.studentCount));
+	const avgAccuracy = escapeHtml(String(email.avgAccuracy));
+
+	try {
+		const { error } = await resend.emails.send({
+			from: email.fromAddress,
+			to: [email.teacherEmail],
+			subject: `All students completed: ${email.assignmentTitle} — ${email.className}`,
+			html: `
+				<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
+					<h2>All Students Have Completed an Assignment!</h2>
+					<p>Every student in <strong>${className}</strong> has finished <strong>${assignmentTitle}</strong>.</p>
+					<table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
+						<tr>
+							<td style="padding: 8px 0; color: #6b7280;">Students</td>
+							<td style="padding: 8px 0; font-weight: bold;">${studentCount}</td>
+						</tr>
+						<tr>
+							<td style="padding: 8px 0; color: #6b7280;">Average Accuracy</td>
+							<td style="padding: 8px 0; font-weight: bold;">${avgAccuracy}%</td>
+						</tr>
+					</table>
+					<p>
+						<a href="${assignmentLink}" style="display: inline-block; padding: 12px 24px; background-color: #4f46e5; color: white; text-decoration: none; border-radius: 8px;">
+							View Assignment Details
+						</a>
+					</p>
+					<p style="color: #6b7280; font-size: 14px;">Or copy and paste this link into your browser:</p>
+					<p style="color: #6b7280; font-size: 14px;">${assignmentLink}</p>
+					<p style="margin-top: 24px; font-size: 12px; color: #666;">
+						<a href="${profileLink}" style="color: #666;">Manage email preferences</a> &middot;
+						You're receiving this as the teacher of ${className}
+					</p>
+				</div>
+			`
+		});
+		if (error) {
+			console.error('assignment-progress: all-completed email was rejected', error);
+			return false;
+		}
+		return true;
+	} catch (err) {
+		console.error('assignment-progress: all-completed email failed to send', err);
+		return false;
+	}
+}

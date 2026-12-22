@@ -44,6 +44,7 @@
 	import { explainWrongEnding } from '$lib/utils/wrong-ending';
 	import { explainWrongGender } from '$lib/utils/wrong-gender';
 	import { agreeingNoun } from '$lib/engine/agreeing-noun';
+	import { focusHeldByPopover, keyBelongsElsewhere } from './drill-keys';
 
 	/** How the Why box names the word's type on an adjective-shaped question. */
 	const ADJECTIVE_TYPE_NOTE: Record<AdjectiveParadigmType, string> = {
@@ -340,6 +341,10 @@
 			showCheers = false;
 			canAdvance = false;
 			requestAnimationFrame(() => {
+				// A new question after an answer takes the caret back. One asked
+				// for from the settings popover or the chapter picker must not
+				// pull focus out of it mid-use.
+				if (focusHeldByPopover(cardEl)) return;
 				inputEl?.focus();
 			});
 		}
@@ -389,9 +394,11 @@
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (!question) return;
 
-		// Don't intercept if focus is inside a modal or other overlay
+		// Don't intercept keys meant for a modal or overlay, or Enter / Space
+		// aimed at a focused button or link (a case option, the speaker, the
+		// report button): those activate natively.
+		if (keyBelongsElsewhere(e)) return;
 		const target = e.target instanceof HTMLElement ? e.target : null;
-		if (target?.closest('[data-modal]')) return;
 
 		// Don't intercept typing in any text field: the answer input handles its
 		// own Enter, and the retype box and lookup search need Space and Enter.
@@ -1288,7 +1295,7 @@
 						{/if}
 
 						<!-- Next button -->
-						<NextButton onclick={() => onSubmit('__advance__')} />
+						<NextButton own onclick={() => onSubmit('__advance__')} />
 
 						<p class="text-center text-xs text-text-subtitle">Press enter to continue</p>
 					</div>

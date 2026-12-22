@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
@@ -14,6 +15,15 @@
 	import { ALL_CASES, CASE_LABELS, ALL_DRILL_TYPES, DRILL_TYPE_LABELS } from '$lib/types';
 	import type { Case, DrillType } from '$lib/types';
 	import kzkChaptersJson from '$lib/data/kzk_chapters.json';
+	import {
+		DUE_DATE_ISO_FIELD,
+		SERVER_TIME_ZONE,
+		formatDueDateTime,
+		isoToInputValue,
+		localInputToIso,
+		stampDueDateIso,
+		viewerTimeZone
+	} from '../../../due-date';
 
 	function isRecord(v: unknown): v is Record<string, unknown> {
 		return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -451,11 +461,19 @@
 		return '';
 	});
 
-	function formatDateForInput(isoDate: string): string {
-		const d = new Date(isoDate);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
-	}
+	// Due dates are shown on the viewer's own clock. The server cannot know the
+	// viewer's zone, so the first render uses UTC and this switches as soon as
+	// the page is running in the browser.
+	let timeZone = $state(SERVER_TIME_ZONE);
+	onMount(() => {
+		timeZone = viewerTimeZone();
+	});
+
+	// Edit modal's due date: the stored instant on the teacher's own clock (the
+	// modal only ever opens in the browser), and the instant the edited value
+	// names, submitted alongside it.
+	let editDueDateValue = $state('');
+	let editDueDateIso = $derived(localInputToIso(editDueDateValue) ?? '');
 
 	function toggleAllCheckboxes(e: MouseEvent, name: string): void {
 		const target = e.currentTarget;
@@ -488,6 +506,7 @@
 	function openEditModal(e?: MouseEvent): void {
 		editError = null;
 		editSubmitting = false;
+		editDueDateValue = assignment?.dueDate ? isoToInputValue(assignment.dueDate, 'local') : '';
 		const target = e?.currentTarget;
 		editOpenerEl = target instanceof HTMLElement ? target : null;
 		showEditModal = true;
@@ -712,17 +731,9 @@
 				<dt class="text-text-subtitle">Target</dt>
 				<dd class="text-text-default">{assignment.targetQuestions} questions</dd>
 				{#if assignment.dueDate}
-					{@const dueDate = new Date(assignment.dueDate)}
-					{@const hasTime = dueDate.getUTCHours() !== 0 || dueDate.getUTCMinutes() !== 0}
 					<dt class="text-text-subtitle">Due</dt>
 					<dd class="text-text-default">
-						{dueDate.toLocaleDateString('en-US', {
-							timeZone: 'UTC',
-							month: 'short',
-							day: 'numeric',
-							year: 'numeric',
-							...(hasTime ? { hour: 'numeric', minute: '2-digit' } : {})
-						})}
+						{formatDueDateTime(new Date(assignment.dueDate), timeZone)}
 					</dd>
 				{/if}
 			</dl>
@@ -1551,7 +1562,8 @@
 							}
 						}
 					}}
-					use:enhance={() => {
+					use:enhance={({ formData }) => {
+						stampDueDateIso(formData);
 						editSubmitting = true;
 						editError = null;
 						return async ({ result }) => {
@@ -1832,9 +1844,15 @@
 							type="datetime-local"
 							id="edit-due_date"
 							name="due_date"
-							value={assignment.dueDate ? formatDateForInput(assignment.dueDate) : ''}
+							bind:value={editDueDateValue}
 							class="w-full rounded-xl border border-card-stroke bg-card-bg px-3 py-2 text-sm text-text-default focus:border-emphasis focus:outline-none"
 						/>
+						<input type="hidden" name={DUE_DATE_ISO_FIELD} value={editDueDateIso} />
+						{#if editDueDateValue && new Date(editDueDateValue) < new Date()}
+							<p class="mt-1 text-xs text-warning-text">
+								This due date is in the past. Students may see it as overdue.
+							</p>
+						{/if}
 					</div>
 
 					<!-- Notify Students -->

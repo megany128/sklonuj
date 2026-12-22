@@ -11,23 +11,17 @@
  * enrolled students are each fetched in one batched pass, snapshot rows are
  * computed in memory, and written with a batched upsert on
  * `(class_id, student_id, snapshot_date)` — a constant number of round trips
- * rather than three per class.
+ * rather than three per class. The class and membership reads are paged, so
+ * students past PostgREST's 1,000-row cap still get a snapshot.
  */
 import { json } from '@sveltejs/kit';
 import { createClient } from '@supabase/supabase-js';
 import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
 import { chunk } from '$lib/server/auth-users';
+import { isRecord } from '$lib/utils/is-record';
+import { BatchQueryError, IN_FILTER_CHUNK, fetchAllRows, toRecordArray } from '../cron-helpers';
 import type { RequestHandler } from './$types';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function toRecordArray(value: unknown): Record<string, unknown>[] {
-	if (!Array.isArray(value)) return [];
-	return value.filter(isRecord);
-}
 
 interface ScoreEntry {
 	attempts: number;
@@ -40,8 +34,6 @@ function isScoreEntry(v: unknown): v is ScoreEntry {
 
 const CASE_KEYS = ['nom', 'gen', 'dat', 'acc', 'voc', 'loc', 'ins'] as const;
 
-/** Keep `.in()` filter lists comfortably under PostgREST URL length limits. */
-const IN_FILTER_CHUNK = 200;
 /** Rows per upsert request. */
 const UPSERT_CHUNK = 500;
 
@@ -97,40 +89,36 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
-	// Get all active (non-archived) classes
-	const { data: classesData, error: classesError } = await adminClient
-		.from('classes')
-		.select('id')
-		.eq('archived', false);
-
-	if (classesError) {
-		return json({ error: 'Failed to query classes' }, { status: 500 });
-	}
-
-	const classIds = toRecordArray(classesData)
-		.map((c) => c.id)
-		.filter((id): id is string => typeof id === 'string');
-
-	if (classIds.length === 0) {
-		return json({ ok: true, snapshots_upserted: 0 });
-	}
-
-	// Enrolled students for every active class, in one pass
+	// All active (non-archived) classes, then the enrolled students of each.
 	const memberships: { classId: string; studentId: string }[] = [];
-	for (const ids of chunk(classIds, IN_FILTER_CHUNK)) {
-		const { data, error } = await adminClient
-			.from('class_memberships')
-			.select('class_id, student_id')
-			.in('class_id', ids);
-		if (error) {
-			console.error('snapshots: failed to query class_memberships', error);
-			return json({ error: 'Failed to query class memberships' }, { status: 500 });
-		}
-		for (const m of toRecordArray(data)) {
-			if (typeof m.class_id === 'string' && typeof m.student_id === 'string') {
-				memberships.push({ classId: m.class_id, studentId: m.student_id });
+	try {
+		const classRows = await fetchAllRows('classes', (from, to) =>
+			adminClient.from('classes').select('id').eq('archived', false).order('id').range(from, to)
+		);
+		const classIds = classRows
+			.map((c) => c.id)
+			.filter((id): id is string => typeof id === 'string');
+
+		for (const ids of chunk(classIds, IN_FILTER_CHUNK)) {
+			const rows = await fetchAllRows('class_memberships', (from, to) =>
+				adminClient
+					.from('class_memberships')
+					.select('class_id, student_id')
+					.in('class_id', ids)
+					.order('class_id')
+					.order('student_id')
+					.range(from, to)
+			);
+			for (const m of rows) {
+				if (typeof m.class_id === 'string' && typeof m.student_id === 'string') {
+					memberships.push({ classId: m.class_id, studentId: m.student_id });
+				}
 			}
 		}
+	} catch (err: unknown) {
+		const table = err instanceof BatchQueryError ? err.table : 'classes';
+		console.error(`snapshots: failed to query ${table}`, err);
+		return json({ error: `Failed to query ${table}` }, { status: 500 });
 	}
 
 	if (memberships.length === 0) {

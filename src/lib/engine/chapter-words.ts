@@ -104,3 +104,85 @@ export function splitChapterPools<T extends { lemma: string }>(
 	}
 	return pools;
 }
+
+// --- Memoised chapter lookups ---
+
+/** Chapter word lists kept at once; a learner switches between few chapters. */
+const MAX_CACHED_LEMMA_LISTS = 8;
+
+export interface ChapterWordIndex<W, K extends object> {
+	/**
+	 * The bank words a chapter teaches: those whose lemma is in `lemmas`
+	 * (case-insensitive), in bank order. `lemmas` is the selected chapter's
+	 * coreLemmas together with every earlier chapter's. The same array comes
+	 * back for the same lemmas: do not mutate it.
+	 */
+	chapterWordsFor(lemmas: readonly string[]): readonly W[];
+	/**
+	 * Of those words, the ones `template` takes (the `takes` the index was
+	 * made with). The same array comes back for the same lemmas and template:
+	 * do not mutate it. What changes from question to question (the paradigm
+	 * choice, the words already in the pool) is filtered at the call site,
+	 * over this short list instead of the whole bank.
+	 */
+	chapterWordsForTemplate(lemmas: readonly string[], template: K): readonly W[];
+}
+
+/**
+ * Chapter mode asks "which bank words does this chapter teach, and which of
+ * them fit this sentence" once per sentence template per question. Answered
+ * from scratch that is a new lemma set and a pass over the whole bank every
+ * time, though the answers only change when the learner picks another
+ * chapter. This index remembers them.
+ *
+ * `bank` is a getter so that making the index loads nothing, and so that this
+ * module stays free of the word bank (it must not reach the layout's import
+ * graph, see CLAUDE.md): pass `loadWordBank`. `takes` must be pure and depend
+ * on nothing but the template and the word, e.g. `templateTakesWord`.
+ *
+ * Lemma lists are matched by identity first, then by content, so a list
+ * rebuilt for every call still costs one string join, not a bank pass.
+ */
+export function createChapterWordIndex<W extends { lemma: string }, K extends object>(
+	bank: () => readonly W[],
+	takes: (template: K, word: W) => boolean
+): ChapterWordIndex<W, K> {
+	const byList = new WeakMap<readonly string[], readonly W[]>();
+	const byContent = new Map<string, readonly W[]>();
+	const byTemplate = new WeakMap<readonly W[], WeakMap<K, readonly W[]>>();
+
+	function chapterWordsFor(lemmas: readonly string[]): readonly W[] {
+		const sameList = byList.get(lemmas);
+		if (sameList) return sameList;
+		const key = lemmas.join('\n').toLowerCase();
+		let words = byContent.get(key);
+		if (!words) {
+			const wanted = new Set(key.split('\n'));
+			words = lemmas.length === 0 ? [] : bank().filter((w) => wanted.has(w.lemma.toLowerCase()));
+			if (byContent.size >= MAX_CACHED_LEMMA_LISTS) {
+				const oldest = byContent.keys().next();
+				if (!oldest.done) byContent.delete(oldest.value);
+			}
+			byContent.set(key, words);
+		}
+		byList.set(lemmas, words);
+		return words;
+	}
+
+	function chapterWordsForTemplate(lemmas: readonly string[], template: K): readonly W[] {
+		const words = chapterWordsFor(lemmas);
+		let perTemplate = byTemplate.get(words);
+		if (!perTemplate) {
+			perTemplate = new WeakMap();
+			byTemplate.set(words, perTemplate);
+		}
+		let taken = perTemplate.get(template);
+		if (!taken) {
+			taken = words.filter((w) => takes(template, w));
+			perTemplate.set(template, taken);
+		}
+		return taken;
+	}
+
+	return { chapterWordsFor, chapterWordsForTemplate };
+}

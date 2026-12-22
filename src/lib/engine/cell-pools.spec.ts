@@ -7,7 +7,8 @@ import {
 	pronounCellsByCase
 } from './cell-pools.ts';
 import { loadWordBank } from './drill.ts';
-import { loadPronounBank } from './pronoun-drill.ts';
+import { generatePronounFormProduction, loadPronounBank } from './pronoun-drill.ts';
+import type { Case, Number_ } from '../types.ts';
 
 describe('nounCellsByCase', () => {
 	it('lists recognition cells only for numbers with a drillable word', () => {
@@ -74,6 +75,45 @@ describe('pronounCellsByCase', () => {
 		]);
 		expect(pronounCellsByCase([ja], ['dat'], ['pl'], 'production').get('dat')).toEqual([]);
 		expect(pronounCellsByCase([ja], ['dat'], ['pl'], 'recognition').get('dat')).toEqual([]);
+	});
+});
+
+describe('pronounCellsByCase for form production', () => {
+	it('lists no locative cells: no pronoun has a bare locative', () => {
+		const bank = loadPronounBank();
+		const cells = pronounCellsByCase(bank, ['dat', 'loc'], ['sg', 'pl'], 'form_production');
+		expect(cells.get('loc')).toEqual([]);
+		expect(cells.get('dat')?.length).toBeGreaterThan(0);
+		// In a sentence the locative is asked after its preposition, so it stays.
+		expect(
+			pronounCellsByCase(bank, ['loc'], ['sg', 'pl'], 'production').get('loc')?.length
+		).toBeGreaterThan(0);
+	});
+
+	it('lists exactly the cells generatePronounFormProduction can ask', () => {
+		const bank = loadPronounBank();
+		const cases: Case[] = ['nom', 'gen', 'dat', 'acc', 'loc', 'ins'];
+		const numbers: Number_[] = ['sg', 'pl'];
+		for (const number_ of numbers) {
+			const cells = pronounCellsByCase(bank, cases, [number_], 'form_production');
+			for (const c of cases) {
+				const askable = bank
+					.filter((p) => generatePronounFormProduction(p, c, number_) !== null)
+					.map((p) => `p:${p.lemma}:${c}:${number_}`);
+				expect(cells.get(c)).toEqual(askable);
+			}
+		}
+	});
+});
+
+describe('nounCellsByCase for form production', () => {
+	it('is the same cells as production', () => {
+		const hrads = loadWordBank()
+			.filter((w) => w.paradigm === 'hrad')
+			.slice(0, 5);
+		expect(nounCellsByCase(hrads, ['gen', 'voc'], ['sg', 'pl'], 'form_production')).toEqual(
+			nounCellsByCase(hrads, ['gen', 'voc'], ['sg', 'pl'], 'production')
+		);
 	});
 });
 

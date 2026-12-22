@@ -2,8 +2,10 @@
 // drill card. Validates, inserts into `content_reports` (migration 023; RLS
 // enabled with no client policies — inserts go via the service-role client
 // which bypasses RLS, mirroring the pattern used by other server-only
-// endpoints in this repo). Then fire-and-forgets a Discord webhook if
-// DISCORD_REPORT_WEBHOOK_URL is configured.
+// endpoints in this repo). Then notifies a Discord webhook if
+// DISCORD_REPORT_WEBHOOK_URL is configured; the request is handed to
+// `waitUntil` so the response isn't held up and the worker isn't torn down
+// before it is sent.
 //
 // Webhook setup (only needed when (re)configuring notifications):
 //   1. Discord channel → Edit Channel → Integrations → Webhooks → New Webhook
@@ -19,8 +21,17 @@ import { env as publicEnv } from '$env/dynamic/public';
 import { createClient } from '@supabase/supabase-js';
 import type { RequestHandler } from './$types';
 
-const ALLOWED_CATEGORIES = ['wrong_answer', 'bad_sentence', 'bad_explanation', 'other'] as const;
-type Category = (typeof ALLOWED_CATEGORIES)[number];
+const ALLOWED_CATEGORIES: ReadonlySet<string> = new Set([
+	'wrong_answer',
+	'bad_sentence',
+	'bad_explanation',
+	'other'
+]);
+
+// The validated fields add up to about 16k characters (see MAX_LENGTHS plus
+// the 8k context cap); Czech text is up to two bytes a character in UTF-8 and
+// JSON escaping adds a little more.
+const MAX_REQUEST_BYTES = 64 * 1024;
 
 const MAX_LENGTHS = {
 	comment: 2000,
@@ -34,7 +45,7 @@ const MAX_LENGTHS = {
 	explanation: 2000,
 	user_agent: 500,
 	page_url: 500
-} as const;
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -61,10 +72,44 @@ function fieldOrDash(value: string | null | undefined): string {
 	return value.length > 1024 ? value.slice(0, 1024) + '…' : value;
 }
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+async function notifyDiscord(webhookUrl: string, embed: Record<string, unknown>): Promise<void> {
+	try {
+		const res = await fetch(webhookUrl, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ embeds: [embed] })
+		});
+		if (!res.ok) {
+			const text = await res.text().catch(() => '');
+			console.error('Discord webhook failed:', res.status, text);
+		}
+	} catch (err: unknown) {
+		console.error('Discord webhook error:', err);
+	}
+}
+
+export const POST: RequestHandler = async ({ request, locals, url, platform }) => {
+	// Origin validation (CSRF protection), as on the other POST endpoints.
+	const origin = request.headers.get('origin');
+	if (!origin || origin !== url.origin) {
+		return json({ error: 'Forbidden: origin mismatch' }, { status: 403 });
+	}
+
+	// Reject oversized bodies before parsing. Content-Length lets an honest
+	// oversized request be refused without reading it; the header is
+	// untrusted, so the bytes actually read are counted as well.
+	const declaredLength = Number(request.headers.get('content-length') ?? '0');
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
+		return json({ error: 'Request body too large' }, { status: 413 });
+	}
+	const rawBody = await request.arrayBuffer();
+	if (rawBody.byteLength > MAX_REQUEST_BYTES) {
+		return json({ error: 'Request body too large' }, { status: 413 });
+	}
+
 	let body: unknown;
 	try {
-		body = await request.json();
+		body = JSON.parse(new TextDecoder().decode(rawBody));
 	} catch {
 		return json({ error: 'Invalid JSON body' }, { status: 400 });
 	}
@@ -74,7 +119,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	}
 
 	const category = body.category;
-	if (typeof category !== 'string' || !ALLOWED_CATEGORIES.includes(category as Category)) {
+	if (typeof category !== 'string' || !ALLOWED_CATEGORIES.has(category)) {
 		return json({ error: 'Invalid or missing category' }, { status: 400 });
 	}
 
@@ -188,21 +233,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			timestamp: new Date().toISOString()
 		};
 
-		// Fire-and-forget: never block the response on Discord, but log failures.
-		void fetch(webhookUrl, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ embeds: [embed] })
-		})
-			.then(async (res) => {
-				if (!res.ok) {
-					const text = await res.text().catch(() => '');
-					console.error('Discord webhook failed:', res.status, text);
-				}
-			})
-			.catch((err) => {
-				console.error('Discord webhook error:', err);
-			});
+		// Never block the response on Discord, but keep the worker alive until
+		// the webhook has gone out. Without a platform context (`vite dev`) the
+		// promise simply runs on its own; it never rejects.
+		const notification = notifyDiscord(webhookUrl, embed);
+		if (platform) {
+			platform.ctx.waitUntil(notification);
+		} else {
+			void notification;
+		}
 	}
 
 	return json({ success: true });

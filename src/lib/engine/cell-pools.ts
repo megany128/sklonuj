@@ -15,7 +15,7 @@ import type {
 } from '../types.ts';
 import { getAdjectiveGenderKey } from './adjective-drill.ts';
 import { hasValidForm } from './drill.ts';
-import { getPronounForm } from './pronoun-drill.ts';
+import { getPronounForm, hasBarePronounForm } from './pronoun-drill.ts';
 import { adjectiveCellKey, caseCellKey, nounCellKey, pronounCellKey } from './spacing.ts';
 
 /**
@@ -24,8 +24,14 @@ import { adjectiveCellKey, caseCellKey, nounCellKey, pronounCellKey } from './sp
  * the case's recognition cell. Only those cells should weigh the case pick —
  * a cell the current drill type can never advance would sit at the "never
  * seen" weight forever and skew every pick.
+ *
+ * `form_production` is production without a sentence: the word is asked on
+ * its own. For nouns that is the same cells as `production`. For pronouns it
+ * is fewer: a pronoun on its own can only be asked in its bare form, and the
+ * locative has none (it occurs only after a preposition), so a case with no
+ * bare form lists no cells and is never picked.
  */
-export type CellKind = 'production' | 'recognition';
+export type CellKind = 'production' | 'form_production' | 'recognition';
 
 /** Recognition cells for the numbers in which something can actually be asked. */
 function recognitionCells(case_: Case, drillableNumbers: readonly Number_[]): string[] {
@@ -97,8 +103,9 @@ export function adjectiveCellsByCase(
 }
 
 /**
- * Pronoun cells per case: production cells (lemma × number) with a form, or
- * the case's recognition cell when at least one pronoun is drillable.
+ * Pronoun cells per case: production cells (lemma × number) with a form
+ * (`form_production`: with a bare form), or the case's recognition cell when
+ * at least one pronoun is drillable.
  */
 export function pronounCellsByCase(
 	pronouns: readonly PronounEntry[],
@@ -111,12 +118,14 @@ export function pronounCellsByCase(
 		const keys: string[] = [];
 		for (const number_ of numbers) {
 			for (const pronoun of pronouns) {
-				if (getPronounForm(pronoun, c, number_) !== null) {
-					keys.push(pronounCellKey(pronoun.lemma, c, number_));
-				}
+				const drillable =
+					kind === 'form_production'
+						? hasBarePronounForm(pronoun, c, number_)
+						: getPronounForm(pronoun, c, number_) !== null;
+				if (drillable) keys.push(pronounCellKey(pronoun.lemma, c, number_));
 			}
 		}
-		if (kind === 'production') out.set(c, keys);
+		if (kind !== 'recognition') out.set(c, keys);
 		else {
 			const drillable = numbers.filter((n) =>
 				pronouns.some((p) => getPronounForm(p, c, n) !== null)

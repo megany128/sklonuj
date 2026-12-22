@@ -30,7 +30,7 @@ import { loadPronounBank, getPronounForm } from './pronoun-drill';
 import { applyPrepositionVoicing } from './preposition-voicing';
 import { isFocusTopic, templateForWord } from './focus';
 import { isCountContext, isCountable } from './numbers';
-import { cellWeight, nounCellKey, W_MAX, weightedPick } from './spacing';
+import { cellWeight, nounCellKey, weightedPick } from './spacing';
 
 export { applyPrepositionVoicing };
 
@@ -858,6 +858,21 @@ export function checkMultiStepForm(
 	return { correct: false, nearMiss: false };
 }
 
+/**
+ * Pick the noun for a question in `case_` × `number_`, in two stages.
+ *
+ * First the paradigm, among those the candidates cover, weighted by how due
+ * its spacing cell (paradigm × case × number) is. The cell is the unit being
+ * spaced, so how many words the bank happens to have per paradigm must not
+ * decide: with one pick over all words an overdue kuře cell (a handful of
+ * nouns) lost to the hundreds of hrad and žena nouns almost every time.
+ * Unseen cells all weigh the same, so with no schedule every paradigm
+ * present is equally likely.
+ *
+ * Then the word inside that paradigm, by lemma: one never asked in this case
+ * and number weighs 10, a seen one 1 / (accuracy + 0.1), so each word is
+ * tried before any is recycled and weak ones return more often.
+ */
 export function weightedRandom(
 	candidates: WordEntry[],
 	progress: Progress,
@@ -870,30 +885,31 @@ export function weightedRandom(
 		throw new Error('weightedRandom called with empty candidates array');
 	}
 
-	// Per-lemma weight dominates: unseen lemmas (attempts=0) get the maximum
-	// weight (1 / 0.1 = 10), so the selector tries each lemma before recycling
-	// any. Multiply by a smaller paradigm signal — how due the word's spacing
-	// cell (paradigm × case × number) is — so due or never-seen paradigms
-	// drift upward in priority once every lemma has been seen at least once.
-	const lemmaScores = progress.lemmaScores ?? {};
+	const byParadigm = new Map<Paradigm, WordEntry[]>();
+	for (const word of candidates) {
+		const words = byParadigm.get(word.paradigm);
+		if (words) words.push(word);
+		else byParadigm.set(word.paradigm, [word]);
+	}
+	const paradigms = [...byParadigm.keys()];
 	const schedule = progress.cellSchedule ?? {};
-	const weights = candidates.map((word) => {
-		const lemmaKey = `${word.lemma}_${case_}_${number_}`;
-		const lemmaScore: CaseScore | undefined = lemmaScores[lemmaKey];
-		const lemmaAccuracy =
-			lemmaScore && lemmaScore.attempts > 0
-				? Math.min(lemmaScore.correct / lemmaScore.attempts, 1)
-				: 0;
-		const lemmaAttempts = lemmaScore?.attempts ?? 0;
-		// Unseen lemmas: weight = 1/0.1 = 10. Seen lemmas decay toward 1/(1+0.1) ~ 0.91.
-		const lemmaWeight = lemmaAttempts === 0 ? 10 : 1 / (lemmaAccuracy + 0.1);
+	const paradigm =
+		paradigms.length === 1
+			? paradigms[0]
+			: weightedPick(
+					paradigms,
+					paradigms.map((p) => cellWeight(schedule[nounCellKey(p, case_, number_)], now)),
+					random
+				);
+	const words = byParadigm.get(paradigm) ?? candidates;
 
-		// Compressed cell signal in [~0.5, 1.0] so it nudges without overriding.
-		const cell = cellWeight(schedule[nounCellKey(word.paradigm, case_, number_)], now);
-		const paradigmWeight = 0.5 + 0.5 * (cell / W_MAX);
-
-		return lemmaWeight * paradigmWeight;
+	const lemmaScores = progress.lemmaScores ?? {};
+	const weights = words.map((word) => {
+		const lemmaScore: CaseScore | undefined = lemmaScores[`${word.lemma}_${case_}_${number_}`];
+		const attempts = lemmaScore?.attempts ?? 0;
+		if (attempts === 0) return 10;
+		return 1 / (Math.min(lemmaScore.correct / attempts, 1) + 0.1);
 	});
 
-	return weightedPick(candidates, weights, random);
+	return weightedPick(words, weights, random);
 }

@@ -8,6 +8,7 @@
 	import TeacherFeedback from '$lib/components/ui/TeacherFeedback.svelte';
 	import { ALL_CASES, CASE_LABELS, ALL_DRILL_TYPES, DRILL_TYPE_LABELS } from '$lib/types';
 	import kzkChaptersJson from '$lib/data/kzk_chapters.json';
+	import { DUE_DATE_ISO_FIELD, localInputToIso, stampDueDateIso } from '../../../due-date';
 
 	function isRecord(v: unknown): v is Record<string, unknown> {
 		return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -155,6 +156,9 @@
 	$effect(() => {
 		if (formDueDate) dueDateValue = formDueDate;
 	});
+	// The instant the typed wall-clock time names in this browser's time zone,
+	// submitted alongside it so the server stores what the teacher meant.
+	let dueDateIso = $derived(localInputToIso(dueDateValue) ?? '');
 
 	interface OtherClassItem {
 		id: string;
@@ -261,7 +265,8 @@
 				<form
 					method="POST"
 					onsubmit={validateBeforeSubmit}
-					use:enhance={() => {
+					use:enhance={({ formData }) => {
+						stampDueDateIso(formData);
 						submitting = true;
 						return async ({ update }) => {
 							submitting = false;
@@ -533,6 +538,7 @@
 							bind:value={dueDateValue}
 							class="w-full rounded-xl border border-card-stroke bg-card-bg px-3 py-2 text-sm text-text-default focus:border-emphasis focus:outline-none"
 						/>
+						<input type="hidden" name={DUE_DATE_ISO_FIELD} value={dueDateIso} />
 						{#if dueDateValue && new Date(dueDateValue) < new Date()}
 							<p class="mt-1 text-xs text-warning-text">
 								This due date is in the past. Students may see it as overdue.

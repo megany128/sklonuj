@@ -1,5 +1,6 @@
 <script lang="ts">
 	import X from '@lucide/svelte/icons/x';
+	import { onMount } from 'svelte';
 
 	interface TourStep {
 		target: string | null;
@@ -26,11 +27,32 @@
 	let ready = $state(false);
 	let tooltipEl = $state<HTMLDivElement | null>(null);
 	let previouslyFocused: HTMLElement | null = null;
+	// Steps whose target is in the page but takes no space (the decks and
+	// classes links are hidden on phones): there is nothing to point at.
+	let hiddenSteps = $state<number[]>([]);
+	let lastVisibleStep = $derived.by(() => {
+		for (let i = steps.length - 1; i > 0; i--) {
+			if (!hiddenSteps.includes(i)) return i;
+		}
+		return 0;
+	});
 
 	function getTargetElement(step: number): HTMLElement | null {
 		const target = steps[step].target;
 		if (!target) return null;
 		return document.querySelector(`[data-tour="${target}"]`);
+	}
+
+	function hasNoSize(el: HTMLElement): boolean {
+		const rect = el.getBoundingClientRect();
+		return rect.width === 0 && rect.height === 0;
+	}
+
+	/** True when the step's target exists but is not displayed. A missing target is not judged here: `setup` may still add it. */
+	function targetIsHidden(step: number): boolean {
+		if (!steps[step].target) return false;
+		const el = getTargetElement(step);
+		return el !== null && hasNoSize(el);
 	}
 
 	function scrollIntoViewAndWait(el: HTMLElement): Promise<void> {
@@ -68,6 +90,14 @@
 	}
 
 	async function computePositions(): Promise<void> {
+		const el = getTargetElement(currentStep);
+		// Ensure the target is visible before measuring its position
+		if (el) await scrollIntoViewAndWait(el);
+		measurePositions();
+	}
+
+	/** Place the spotlight and tooltip from where the target is right now, without scrolling. */
+	function measurePositions(): void {
 		const step = steps[currentStep];
 
 		// Intro step (no target) — center the tooltip
@@ -86,9 +116,6 @@
 			spotlightRect = null;
 			return;
 		}
-
-		// Ensure the target is visible before measuring its position
-		await scrollIntoViewAndWait(el);
 
 		const rect = el.getBoundingClientRect();
 		const padding = 8;
@@ -159,14 +186,23 @@
 	}
 
 	function advance(): void {
-		if (currentStep >= steps.length - 1) {
+		let next = currentStep + 1;
+		while (next < steps.length && hiddenSteps.includes(next)) next++;
+		if (next >= steps.length) {
 			onComplete();
 			return;
 		}
 		transitioning = true;
-		currentStep++;
-		steps[currentStep].setup?.();
-		waitForElement(currentStep).then(async () => {
+		currentStep = next;
+		steps[next].setup?.();
+		waitForElement(next).then(async () => {
+			// A target that only now turns out to take no space is skipped too.
+			if (targetIsHidden(next)) {
+				hiddenSteps = [...hiddenSteps, next];
+				transitioning = false;
+				advance();
+				return;
+			}
 			await computePositions();
 			transitioning = false;
 		});
@@ -255,13 +291,31 @@
 			computePositions();
 		}
 
+		// A scroll only moves the target: follow it at most once a frame, and
+		// never scroll it back into view from here (that restarted the
+		// scroll-into-view loop on every scroll event it caused).
+		let frame: number | null = null;
+		function handleScroll() {
+			if (frame !== null) return;
+			frame = requestAnimationFrame(() => {
+				frame = null;
+				measurePositions();
+			});
+		}
+
 		window.addEventListener('resize', handleResize);
-		window.addEventListener('scroll', handleResize, true);
+		window.addEventListener('scroll', handleScroll, true);
 
 		return () => {
 			window.removeEventListener('resize', handleResize);
-			window.removeEventListener('scroll', handleResize, true);
+			window.removeEventListener('scroll', handleScroll, true);
+			if (frame !== null) cancelAnimationFrame(frame);
 		};
+	});
+
+	// Find the steps that have nothing to point at once the page is laid out.
+	onMount(() => {
+		hiddenSteps = steps.map((_, i) => i).filter((i) => i > 0 && targetIsHidden(i));
 	});
 
 	// Focus management: capture previously focused element, move focus in, restore on unmount
@@ -332,7 +386,8 @@
 		<!-- Tooltip card -->
 		{#if !transitioning}
 			{@const isIntro = !steps[currentStep].target}
-			{@const totalNumbered = steps.length - 1}
+			{@const totalNumbered = steps.length - 1 - hiddenSteps.length}
+			{@const stepNumber = currentStep - hiddenSteps.filter((i) => i < currentStep).length}
 			<div
 				bind:this={tooltipEl}
 				tabindex="-1"
@@ -361,7 +416,7 @@
 				<div class="flex items-center {isIntro ? 'justify-center' : 'justify-between'}">
 					{#if !isIntro}
 						<span class="text-xs font-medium text-text-subtitle">
-							{currentStep} of {totalNumbered}
+							{stepNumber} of {totalNumbered}
 						</span>
 					{/if}
 					<button
@@ -369,7 +424,7 @@
 						onclick={advance}
 						class="rounded-xl bg-emphasis px-5 py-2 text-sm font-semibold text-text-inverted transition-opacity hover:opacity-90"
 					>
-						{currentStep === steps.length - 1 ? 'Jdeme na to!' : 'Next'}
+						{currentStep === lastVisibleStep ? 'Jdeme na to!' : 'Next'}
 					</button>
 				</div>
 			</div>

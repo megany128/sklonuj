@@ -2,6 +2,7 @@ import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Case, Number_, DrillType, Paradigm } from '../types';
 import { isCase, isNumber, ALL_PARADIGMS } from '../types';
+import { isRecord } from '../utils/is-record';
 
 /** Which bank a mistake's lemma belongs to (mirrors `DrillQuestion.wordCategory`). */
 export type MistakeWordCategory = 'noun' | 'pronoun' | 'adjective';
@@ -66,10 +67,6 @@ function isMistakeWordCategory(value: unknown): value is MistakeWordCategory {
 
 function isValidParadigm(value: unknown): value is Paradigm {
 	return typeof value === 'string' && VALID_PARADIGMS.has(value);
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function isValidMistakeRecord(value: unknown): value is MistakeRecord {
@@ -233,20 +230,15 @@ export function addMistake(record: Omit<MistakeRecord, 'timestamp'>): void {
 	});
 }
 
-export function getAllMistakes(): MistakeRecord[] {
-	return get(mistakeRecords);
-}
-
-export function getMistakesByCase(targetCase: Case): MistakeRecord[] {
-	return get(mistakeRecords).filter((m) => m.targetCase === targetCase);
-}
-
-export function clearMistakes(): void {
+/**
+ * Forget every saved mistake on this device. With a client (the learner's
+ * own "Clear all mistakes"), the account's list is emptied too: otherwise the
+ * next page load would merge the account's copy straight back in. Sign-out
+ * and account switches call it without one and leave the account alone.
+ */
+export async function clearMistakes(supabase?: SupabaseClient): Promise<void> {
 	mistakeRecords.set([]);
-}
-
-export function getMistakeCount(): number {
-	return get(mistakeRecords).length;
+	if (supabase) await syncMistakesToSupabase(supabase, undefined, { pushEmpty: true });
 }
 
 /**
@@ -276,14 +268,17 @@ export function getUniqueMistakeKeys(): Array<{
 
 /**
  * Upsert localStorage mistakes to the remote `user_mistakes` table. Returns
- * false when there was something to save and it was not saved.
+ * false when there was something to save and it was not saved. An empty
+ * local list is not written unless `pushEmpty` asks for it: it usually means
+ * "nothing here yet", and only an explicit clear means "delete the account's".
  */
 export async function syncMistakesToSupabase(
 	supabase: SupabaseClient,
-	knownUserId?: string
+	knownUserId?: string,
+	opts?: { pushEmpty: boolean }
 ): Promise<boolean> {
 	const local = get(mistakeRecords);
-	if (local.length === 0) return true;
+	if (local.length === 0 && opts?.pushEmpty !== true) return true;
 
 	const userId = knownUserId ?? (await supabase.auth.getUser()).data?.user?.id;
 	if (!userId) return false;
