@@ -17,6 +17,15 @@
 	--lf-on-brown: #ffffff;
 }
 
+/*
+ * The strip under the drill is in the server's HTML. For a learner who has
+ * declined it, a script in app.html marks <html> before the first paint, and
+ * this keeps the strip's slot out of the layout until the app removes it.
+ */
+.lingofable-declined .lingofable-strip-slot {
+	display: none;
+}
+
 .dark .lf-theme {
 	--lf-paper: #2a211a;
 	--lf-panel: #201913;

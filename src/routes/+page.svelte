@@ -3680,6 +3680,7 @@
 	 * The strip under the drill, Lingofable's permanent placement. Hidden once
 	 * the learner says no, here or on the card; read after mount, because the
 	 * answer is in this device's storage and the page is rendered without it.
+	 * Until then a script in app.html keeps a declined strip out of sight.
 	 */
 	let lingofableDeclined = $state(false);
 	onMount(() => {
@@ -6275,7 +6276,7 @@
 		<!-- Lingofable's permanent line. Never during an assignment; kept in place
 		     but unseen while the story card is up, so nothing below it moves. -->
 		{#if !lingofableDeclined && assignmentId === null && assignmentInfo === null}
-			<div class="mt-6" class:invisible={storyAd !== null}>
+			<div class="lingofable-strip-slot mt-6" class:invisible={storyAd !== null}>
 				<LingofableStrip
 					level={currentLevel}
 					onOpen={openLingofableStrip}

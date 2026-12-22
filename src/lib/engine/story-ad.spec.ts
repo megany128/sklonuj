@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LINGOFABLE_STORIES, bareWord, storyForShowing } from '$lib/lingofable/stories';
 import excerpts from '../../../scripts/lingofable/story-excerpts.json';
@@ -5,6 +6,7 @@ import type { Difficulty } from '$lib/types';
 import {
 	STORY_AD_MAX_SHOWS,
 	STORY_AD_MIN_ANSWERS,
+	STORY_AD_RECORD_KEY,
 	declineLingofable,
 	hideStoryAd,
 	loadStoryAdRecord,
@@ -122,7 +124,7 @@ describe('the story ad record', () => {
 	});
 
 	it('reads a stored refusal as hiding the card too', () => {
-		store.set('sklonuj_lingofable_ad', JSON.stringify({ shows: 0, declined: true }));
+		store.set(STORY_AD_RECORD_KEY, JSON.stringify({ shows: 0, declined: true }));
 		expect(loadStoryAdRecord()).toMatchObject({ hidden: true, declined: true });
 	});
 
@@ -146,18 +148,32 @@ describe('the story ad record', () => {
 	});
 
 	it('ignores a damaged record field by field', () => {
-		store.set(
-			'sklonuj_lingofable_ad',
-			JSON.stringify({ shows: 'lots', lastShown: 7, hidden: true })
-		);
+		store.set(STORY_AD_RECORD_KEY, JSON.stringify({ shows: 'lots', lastShown: 7, hidden: true }));
 		expect(loadStoryAdRecord()).toEqual({
 			shows: 0,
 			lastShown: null,
 			hidden: true,
 			declined: false
 		});
-		store.set('sklonuj_lingofable_ad', 'not json');
+		store.set(STORY_AD_RECORD_KEY, 'not json');
 		expect(loadStoryAdRecord()).toEqual(fresh);
+	});
+});
+
+describe('the script that hides a declined strip before first paint', () => {
+	const shell = readFileSync('src/app.html', 'utf8');
+	const theme = readFileSync('src/lib/lingofable/theme.css', 'utf8');
+	const page = readFileSync('src/routes/+page.svelte', 'utf8');
+
+	it('reads the same record, and the same flag, as this module', () => {
+		expect(shell).toContain(`localStorage.getItem('${STORY_AD_RECORD_KEY}')`);
+		expect(shell).toContain('.declined === true');
+	});
+
+	it('marks the page with the class the stylesheet hides the strip under', () => {
+		expect(shell).toContain("classList.add('lingofable-declined')");
+		expect(theme).toMatch(/\.lingofable-declined \.lingofable-strip-slot \{\s*display: none;/);
+		expect(page).toContain('class="lingofable-strip-slot ');
 	});
 });
 

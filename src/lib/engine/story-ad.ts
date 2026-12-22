@@ -82,7 +82,8 @@ export function localDay(now: Date): string {
 
 // --- The record (this device only) ---
 
-const RECORD_KEY = 'sklonuj_lingofable_ad';
+/** Also read by the script in `src/app.html` that hides a declined strip before first paint. */
+export const STORY_AD_RECORD_KEY = 'sklonuj_lingofable_ad';
 
 // What happened this page load, kept apart from storage so the card still
 // counts its showings and stays hidden when storage is blocked or full.
@@ -94,7 +95,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readStored(): StoryAdRecord {
 	try {
-		const raw = localStorage.getItem(RECORD_KEY);
+		const raw = localStorage.getItem(STORY_AD_RECORD_KEY);
 		const parsed: unknown = raw === null ? null : JSON.parse(raw);
 		if (!isRecord(parsed)) return EMPTY;
 		const { shows, lastShown, hidden, declined } = parsed;
@@ -125,7 +126,7 @@ export function loadStoryAdRecord(): StoryAdRecord {
 function save(record: StoryAdRecord): void {
 	thisLoad = record;
 	try {
-		localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+		localStorage.setItem(STORY_AD_RECORD_KEY, JSON.stringify(record));
 	} catch {
 		// Private mode or a full quota: remembered for this page load only.
 	}
