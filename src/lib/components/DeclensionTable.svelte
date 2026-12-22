@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { loadWordBank } from '$lib/engine/drill';
+	import { findBankNoun, findBankNounStripped } from './bank-lookup';
 	import paradigmsData from '$lib/data/paradigms.json';
 	import {
 		getDictionary,
@@ -10,7 +11,6 @@
 	} from '$lib/engine/dictionary';
 	import { CASE_LABELS, CASE_INDEX, CASE_NUMBER } from '$lib/types';
 	import type { Case, CaseForms, WordEntry } from '$lib/types';
-	import { stripDiacritics } from '$lib/utils/diacritics';
 
 	// Unified display entry for the table
 	type DeclensionEntry = DictionaryEntry;
@@ -27,7 +27,6 @@
 	} = $props();
 
 	const CASE_ORDER: Case[] = ['nom', 'gen', 'dat', 'acc', 'voc', 'loc', 'ins'];
-	const wordBank: WordEntry[] = loadWordBank();
 
 	// Paradigm name lookup
 	const paradigmNames: Record<string, string> = {};
@@ -38,12 +37,6 @@
 	// The lookup dictionary is loaded only when a word isn't in the word bank
 	// (see `engine/dictionary.ts`); until then lookups fall back to the bank.
 	let dictionary = $state.raw<Dictionary | null>(getDictionary());
-
-	// Pre-compute stripped lemmas for the word bank
-	const wordBankStripped: Array<{ stripped: string; word: WordEntry }> = wordBank.map((w) => ({
-		stripped: stripDiacritics(w.lemma.toLowerCase()),
-		word: w
-	}));
 
 	function wordBankToEntry(w: WordEntry): DeclensionEntry {
 		return {
@@ -56,12 +49,10 @@
 	}
 
 	function lookupInBank(query: string): { entry: DeclensionEntry; exact: boolean } | null {
-		const q = query.toLowerCase();
-		const wbExact = wordBank.find((w) => w.lemma.toLowerCase() === q);
+		const wbExact = findBankNoun(query);
 		if (wbExact) return { entry: wordBankToEntry(wbExact), exact: true };
-		const qStripped = stripDiacritics(q);
-		const wbStripped = wordBankStripped.find((e) => e.stripped === qStripped);
-		return wbStripped ? { entry: wordBankToEntry(wbStripped.word), exact: false } : null;
+		const wbStripped = findBankNounStripped(query);
+		return wbStripped ? { entry: wordBankToEntry(wbStripped), exact: false } : null;
 	}
 
 	function lookupWord(query: string, dict: Dictionary | null): DeclensionEntry | null {
@@ -133,7 +124,7 @@
 	let expanded = $state(false);
 	let paradigmsExpanded = $state(false);
 
-	const fallbackEntry = wordBankToEntry(wordBank.find((w) => w.lemma === 'žena') ?? wordBank[0]);
+	const fallbackEntry = wordBankToEntry(findBankNoun('žena') ?? loadWordBank()[0]);
 
 	let displayEntry: DeclensionEntry = $derived.by(() => {
 		const lemma = selectedLemma.trim();

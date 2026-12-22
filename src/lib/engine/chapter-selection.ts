@@ -4,6 +4,7 @@
  * client will hydrate into. Pure module: no browser or SvelteKit imports.
  */
 import kzkChaptersData from '$lib/data/kzk_chapters.json';
+import { isRecord } from '$lib/utils/is-record';
 
 export type ChapterBook = 'kzk1' | 'kzk2';
 
@@ -24,10 +25,6 @@ const chapterIndex: ChapterIdIndex = kzkChaptersData;
 
 export function isChapterBook(value: unknown): value is ChapterBook {
 	return value === 'kzk1' || value === 'kzk2';
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 /**

@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { loadAdjectiveBank } from './adjective-drill';
 import { loadPronounBank } from './pronoun-drill';
+import { practiceDate } from '../utils/practice-week';
 import { adjectiveCellKey, caseCellKey, nounCellKey, pronounCellKey } from './spacing';
 import {
 	isValidProgress,
@@ -19,7 +20,6 @@ import {
 	resetProgress,
 	getCombinedCaseStrength,
 	pickWeightedCase,
-	getAccuracy,
 	setLevel,
 	progress
 } from './progress';
@@ -237,12 +237,11 @@ describe('recordResult', () => {
 		expect(current.paradigmScores['hrad_gen_sg']).toEqual({ attempts: 3, correct: 2 });
 	});
 
-	it('sets lastSession to current date', () => {
+	it('sets lastSession to the current practice day', () => {
 		recordResult(makeDrillResult(true));
 
 		const current = get(progress);
-		const today = new Date().toISOString().slice(0, 10);
-		expect(current.lastSession).toBe(today);
+		expect(current.lastSession).toBe(practiceDate());
 	});
 
 	it('tracks different case keys independently', () => {
@@ -491,6 +490,17 @@ describe('cellSchedule recording', () => {
 		});
 	});
 
+	it('drops a cell one box on a near-miss graded right (A1/A2) too', () => {
+		for (let i = 0; i < 4; i++) recordResult(makeDrillResult(true));
+		recordResult(makeDrillResult(true, { userAnswer: 'hradu', nearMiss: true }));
+		expect(get(progress).cellSchedule[nounCellKey('hrad', 'gen', 'sg')]).toMatchObject({
+			box: 3,
+			streak: 0
+		});
+		// The learner-facing count still records it as right.
+		expect(get(progress).caseScores['gen_sg']).toEqual({ attempts: 5, correct: 5 });
+	});
+
 	it('holds a cell on a hinted correct answer or an in-session re-ask', () => {
 		for (let i = 0; i < 3; i++) recordResult(makeDrillResult(true));
 		recordResult(makeDrillResult(true, { hinted: true }));
@@ -540,29 +550,6 @@ describe('isValidProgress with cellSchedule', () => {
 			true
 		);
 		expect(isValidProgress({ ...base, cellSchedule: [] })).toBe(true);
-	});
-});
-
-describe('getAccuracy', () => {
-	beforeEach(() => {
-		resetProgress();
-	});
-
-	it('returns 0 for unseen case key', () => {
-		expect(getAccuracy('gen_sg')).toBe(0);
-	});
-
-	it('returns correct accuracy for existing case key', () => {
-		progress.set({
-			level: 'A1',
-			caseScores: { gen_sg: { attempts: 10, correct: 7 } },
-			paradigmScores: {},
-			lemmaScores: {},
-			cellSchedule: {},
-			lastSession: '',
-			longestStreak: 0
-		});
-		expect(getAccuracy('gen_sg')).toBeCloseTo(0.7);
 	});
 });
 

@@ -1,9 +1,7 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { resolve } from '$app/paths';
-import { createClient } from '@supabase/supabase-js';
-import { env } from '$env/dynamic/public';
-import { env as privateEnv } from '$env/dynamic/private';
 import { resolveUserEmails } from '$lib/server/auth-users';
+import { createAdminClient } from '../class-notify.server';
 import type { Actions, PageServerLoad } from './$types';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -174,15 +172,12 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 	const supabase = locals.supabase;
 
 	// Create admin client for fetching emails and cross-user data
-	const supabaseUrl = env.PUBLIC_SUPABASE_URL;
-	const serviceRoleKey = privateEnv.SUPABASE_SERVICE_ROLE_KEY;
-	if (!supabaseUrl || !serviceRoleKey) {
+	const adminClient = createAdminClient();
+	if (!adminClient) {
 		console.warn(
 			'/classes/[id]: SUPABASE_SERVICE_ROLE_KEY or PUBLIC_SUPABASE_URL is not configured; student display names and cross-user progress will be unavailable'
 		);
 	}
-	const adminClient =
-		supabaseUrl && serviceRoleKey ? createClient(supabaseUrl, serviceRoleKey) : null;
 
 	const viewerId = locals.user?.id ?? null;
 
@@ -224,11 +219,27 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 			})()
 		: null;
 
-	const [{ data: memberships }, { data: assignmentData }, snapshotResult] = await Promise.all([
+	const [membershipsResult, assignmentsResult, snapshotResult] = await Promise.all([
 		membershipsPromise,
 		assignmentsPromise,
 		snapshotsPromise
 	]);
+
+	// Without the roster or the assignment list the page would render an empty
+	// class that looks real; fail visibly instead.
+	if (membershipsResult.error || assignmentsResult.error) {
+		console.error(
+			'/classes/[id]: failed to load roster or assignments',
+			membershipsResult.error ?? assignmentsResult.error
+		);
+		error(500, 'Could not load this class. Please try again.');
+	}
+	// The snapshot history only feeds the progress chart; the page works without it.
+	if (snapshotResult?.error) {
+		console.error('/classes/[id]: failed to load progress snapshots', snapshotResult.error);
+	}
+	const memberships = membershipsResult.data;
+	const assignmentData = assignmentsResult.data;
 
 	const studentIds: string[] = [];
 	if (Array.isArray(memberships)) {
@@ -238,6 +249,8 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 			}
 		}
 	}
+
+	const rosterIds = new Set(studentIds);
 
 	const assignmentIds: string[] = [];
 	const assignmentTitleMap = new Map<string, string>();
@@ -264,7 +277,7 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 			? adminClient.from('profiles').select('id, display_name').in('id', studentIds)
 			: null;
 
-	// Emails via admin auth API: O(students) direct lookups, bounded to a small number in flight
+	// Emails in one query through the service-role emails_for_users function
 	const emailsPromise =
 		adminClient && studentIds.length > 0 ? resolveUserEmails(adminClient, studentIds) : null;
 
@@ -305,6 +318,20 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 		progressPromise
 	]);
 
+	// Every number on this page comes from the progress rows: an error here must
+	// not be shown as a class where nobody has started anything.
+	if (progressResult?.error) {
+		console.error('/classes/[id]: failed to load assignment progress', progressResult.error);
+		error(500, 'Could not load progress for this class. Please try again.');
+	}
+	// Names and the paradigm breakdown are extras; log and carry on without them.
+	if (profilesResult?.error) {
+		console.error('/classes/[id]: failed to load student names', profilesResult.error);
+	}
+	if (userProgressResult?.error) {
+		console.error('/classes/[id]: failed to load paradigm scores', userProgressResult.error);
+	}
+
 	const profileMap = new Map<string, string | null>();
 	if (profilesResult) {
 		const profiles = profilesResult.data;
@@ -329,8 +356,13 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 		const progressData: unknown[] | null = progressResult.data;
 
 		if (Array.isArray(progressData)) {
-			allProgressData = progressData;
-			for (const p of progressData) {
+			// Only the current roster counts. A row can outlive its student's
+			// membership (removals made before migration 043 could not delete it),
+			// and must not inflate completion counts, accuracy or common mistakes.
+			allProgressData = progressData.filter(
+				(p) => isRecord(p) && typeof p.student_id === 'string' && rosterIds.has(p.student_id)
+			);
+			for (const p of allProgressData) {
 				if (
 					isRecord(p) &&
 					typeof p.assignment_id === 'string' &&
@@ -866,41 +898,17 @@ export const actions: Actions = {
 			return fail(403, { message: 'Only the teacher can remove students.' });
 		}
 
-		// Collect assignment IDs for this class so we can purge the student's
-		// assignment_progress rows (otherwise ghost rows linger after removal).
-		const { data: classAssignments } = await supabase
-			.from('assignments')
-			.select('id')
-			.eq('class_id', classId);
-
-		const classAssignmentIds: string[] = [];
-		if (Array.isArray(classAssignments)) {
-			for (const row of classAssignments) {
-				if (isRecord(row) && typeof row.id === 'string') {
-					classAssignmentIds.push(row.id);
-				}
-			}
-		}
-
-		if (classAssignmentIds.length > 0) {
-			const { error: progressDeleteError } = await supabase
-				.from('assignment_progress')
-				.delete()
-				.eq('student_id', studentId)
-				.in('assignment_id', classAssignmentIds);
-
-			if (progressDeleteError) {
-				return fail(500, { message: 'Failed to remove student.' });
-			}
-		}
-
-		const { error: removeError } = await supabase
-			.from('class_memberships')
-			.delete()
-			.eq('class_id', classId)
-			.eq('student_id', studentId);
+		// remove_class_member (migration 043) deletes the membership and the
+		// student's progress on this class's assignments in one transaction.
+		// Teachers have no direct DELETE on assignment_progress, which is why the
+		// old two-step delete left the progress rows behind.
+		const { error: removeError } = await supabase.rpc('remove_class_member', {
+			p_class_id: classId,
+			p_student_id: studentId
+		});
 
 		if (removeError) {
+			console.error('Failed to remove student from class', removeError);
 			return fail(500, { message: 'Failed to remove student.' });
 		}
 
@@ -914,15 +922,18 @@ export const actions: Actions = {
 		const supabase = locals.supabase;
 		const classId = params.id;
 
-		const { data, error } = await supabase
-			.from('class_memberships')
-			.delete()
-			.eq('class_id', classId)
-			.eq('student_id', user.id)
-			.select('class_id');
+		// Removes the membership together with this student's progress on the
+		// class's assignments (remove_class_member, migration 043).
+		const { data: left, error: leaveError } = await supabase.rpc('remove_class_member', {
+			p_class_id: classId,
+			p_student_id: user.id
+		});
 
-		if (error) return fail(500, { message: 'Failed to leave class.' });
-		if (!Array.isArray(data) || data.length === 0) {
+		if (leaveError) {
+			console.error('Failed to leave class', leaveError);
+			return fail(500, { message: 'Failed to leave class.' });
+		}
+		if (left !== true) {
 			return fail(500, { message: 'Failed to leave class. Please try again.' });
 		}
 
@@ -951,19 +962,33 @@ export const actions: Actions = {
 			return fail(403, { message: 'Only the teacher can regenerate the class code.' });
 		}
 
-		// Postgres function generate_class_code() (migration 005) handles collision internally
-		const { data: generatedCode, error: rpcError } = await supabase.rpc('generate_class_code');
+		// generate_class_code() (migration 005) avoids codes already in use, but
+		// another class can take the same code between generating and saving it.
+		// The UNIQUE constraint then rejects the update (23505): try once more
+		// with a fresh code, as class creation does.
+		let generatedCode: string | null = null;
+		for (let attempt = 0; attempt < 2 && generatedCode === null; attempt++) {
+			const { data: candidate, error: rpcError } = await supabase.rpc('generate_class_code');
 
-		if (rpcError || typeof generatedCode !== 'string' || generatedCode.length !== 6) {
-			return fail(500, { message: 'Failed to regenerate class code. Please try again.' });
+			if (rpcError || typeof candidate !== 'string' || candidate.length !== 6) {
+				console.error('Failed to generate a class code', rpcError);
+				return fail(500, { message: 'Failed to regenerate class code. Please try again.' });
+			}
+
+			const { error: updateError } = await supabase
+				.from('classes')
+				.update({ class_code: candidate })
+				.eq('id', classId);
+
+			if (!updateError) {
+				generatedCode = candidate;
+			} else if (updateError.code !== '23505') {
+				console.error('Failed to save regenerated class code', updateError);
+				return fail(500, { message: 'Failed to regenerate class code. Please try again.' });
+			}
 		}
 
-		const { error: updateError } = await supabase
-			.from('classes')
-			.update({ class_code: generatedCode })
-			.eq('id', classId);
-
-		if (updateError) {
+		if (generatedCode === null) {
 			return fail(500, { message: 'Failed to regenerate class code. Please try again.' });
 		}
 

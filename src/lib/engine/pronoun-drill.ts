@@ -16,6 +16,7 @@ import type {
 import { isCase, isNumber } from '../types';
 import pronounBankData from '../data/pronoun_bank.json';
 import pronounTemplateData from '../data/pronoun_templates.json';
+import curriculumData from '../data/curriculum.json';
 import { getBlockedLemmaSet } from './lemma-blocks';
 import { cellWeight, pronounCellKey, weightedPick } from './spacing';
 
@@ -422,13 +423,25 @@ export function getPronounCandidates(
 	return candidates;
 }
 
+/** Only the field read here; structural typing keeps this cast-free. */
+const curriculum: Record<string, { unlocked_difficulty: string[] }> = curriculumData;
+
 /**
- * Get all difficulty levels unlocked at or below the given level.
+ * The word difficulties a level unlocks, from curriculum.json like the noun
+ * and adjective drills, so a change to the curriculum reaches pronouns too.
  */
-function getUnlockedDifficulties(level: Difficulty): Difficulty[] {
-	const order: Difficulty[] = ['A1', 'A2', 'B1', 'B2'];
-	const idx = order.indexOf(level);
-	return order.slice(0, idx + 1);
+function getUnlockedDifficulties(level: Difficulty): readonly string[] {
+	return curriculum[level]?.unlocked_difficulty ?? [];
+}
+
+/**
+ * Whether a pronoun can be asked on its own (form production) in a case and
+ * number: only with a bare form. The locative has none for any pronoun, it
+ * occurs only after a preposition.
+ */
+export function hasBarePronounForm(pronoun: PronounEntry, case_: Case, number_: Number_): boolean {
+	const form = getPronounForm(pronoun, case_, number_);
+	return form !== null && splitForms(form.bare).length > 0;
 }
 
 // ---------------------------------------------------------------------------

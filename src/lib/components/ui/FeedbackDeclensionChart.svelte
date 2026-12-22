@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Table from '@lucide/svelte/icons/table';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import { loadWordBank } from '$lib/engine/drill';
+	import { findBankNoun } from '$lib/components/bank-lookup';
 	import { getDictionary, loadDictionary, type Dictionary } from '$lib/engine/dictionary';
 	import type { Case, Number_, CaseForms } from '$lib/types';
 	import { CASE_LABELS, CASE_INDEX, CASE_COLORS, CASE_NUMBER } from '$lib/types';
@@ -23,7 +23,7 @@
 	let dictionary = $state.raw<Dictionary | null>(getDictionary());
 
 	function bankForms(l: string): { sg: CaseForms; pl: CaseForms } | null {
-		const wb = loadWordBank().find((w) => w.lemma.toLowerCase() === l.toLowerCase());
+		const wb = findBankNoun(l);
 		return wb ? { sg: wb.forms.sg, pl: wb.forms.pl } : null;
 	}
 

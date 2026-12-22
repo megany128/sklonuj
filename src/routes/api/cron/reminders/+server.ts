@@ -24,9 +24,16 @@
  *
  * Query shape: all supporting data (classes, memberships, assignment
  * progress, opted-in profiles, auth emails) is fetched ONCE for every due
- * assignment across both windows and grouped in memory, so the run costs a
- * constant number of table round trips plus one auth lookup per recipient
- * (bounded concurrency) — not a fresh fan-out per assignment.
+ * assignment across both windows and grouped in memory. Roster and progress
+ * reads are paged, so a run is never cut off at PostgREST's 1,000-row cap.
+ *
+ * Delivery: every reminder of the run goes out through Resend's batch
+ * endpoint, 100 per request, one request at a time. An assignment's flag is
+ * set only when all of its emails were accepted, or when it genuinely has
+ * nobody to remind (everyone finished or opted out). If recipients exist but
+ * their addresses could not be resolved, or a batch failed, the flag stays
+ * unset and the next run (six hours later, still inside the window) tries
+ * again.
  */
 import { json } from '@sveltejs/kit';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -34,19 +41,17 @@ import { Resend } from 'resend';
 import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
 import { chunk, resolveUserEmails } from '$lib/server/auth-users';
+import { escapeHtml } from '$lib/server/escape-html';
+import {
+	BatchQueryError,
+	IN_FILTER_CHUNK,
+	fetchAllRows,
+	sendKeyedEmailBatches,
+	subjectLine,
+	toRecordArray,
+	type KeyedEmail
+} from '../cron-helpers';
 import type { RequestHandler } from './$types';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function toRecordArray(value: unknown): Record<string, unknown>[] {
-	if (!Array.isArray(value)) return [];
-	return value.filter(isRecord);
-}
-
-/** Keep `.in()` filter lists comfortably under PostgREST URL length limits. */
-const IN_FILTER_CHUNK = 200;
 
 interface ValidAssignment {
 	id: string;
@@ -54,22 +59,14 @@ interface ValidAssignment {
 	class_id: string;
 }
 
-function toValidAssignments(data: unknown): ValidAssignment[] {
-	const raw = toRecordArray(data);
-	return raw.filter(
-		(a): a is Record<string, unknown> & ValidAssignment =>
-			typeof a.id === 'string' && typeof a.title === 'string' && typeof a.class_id === 'string'
-	);
-}
-
-class BatchQueryError extends Error {
-	constructor(
-		public readonly table: string,
-		cause: unknown
-	) {
-		super(`Failed to query ${table}`);
-		this.cause = cause;
+function toValidAssignments(rows: readonly Record<string, unknown>[]): ValidAssignment[] {
+	const out: ValidAssignment[] = [];
+	for (const a of rows) {
+		if (typeof a.id === 'string' && typeof a.title === 'string' && typeof a.class_id === 'string') {
+			out.push({ id: a.id, title: a.title, class_id: a.class_id });
+		}
 	}
+	return out;
 }
 
 /**
@@ -93,20 +90,32 @@ async function fetchClassNames(
 	return nameById;
 }
 
+interface Recipients {
+	/** Addresses to remind. */
+	emails: string[];
+	/**
+	 * Students who should be reminded but whose address could not be
+	 * resolved. When this is everyone, the lookup failed rather than the
+	 * assignment having nobody to remind.
+	 */
+	unresolved: number;
+}
+
 /**
  * Resolve, for every due assignment, the emails of enrolled students who
  * (a) have not completed it and (b) have `email_reminders` enabled.
  *
- * Memberships, progress and profiles are each fetched in ONE batched query
- * covering all assignments, then grouped in memory; auth emails are resolved
- * per id with bounded concurrency. Returns `assignmentId -> emails[]`.
+ * Memberships, progress and profiles are each fetched in one batched, paged
+ * pass covering all assignments, then grouped in memory. Returns
+ * `assignmentId -> Recipients`. Throws `BatchQueryError` when a query fails
+ * or when no address at all could be resolved for the students to remind.
  */
-async function getIncompleteStudentEmailsByAssignment(
+async function getRecipientsByAssignment(
 	adminClient: SupabaseClient,
 	assignments: readonly ValidAssignment[]
-): Promise<Map<string, string[]>> {
-	const emailsByAssignment = new Map<string, string[]>();
-	if (assignments.length === 0) return emailsByAssignment;
+): Promise<Map<string, Recipients>> {
+	const recipientsByAssignment = new Map<string, Recipients>();
+	if (assignments.length === 0) return recipientsByAssignment;
 
 	const classIds = Array.from(new Set(assignments.map((a) => a.class_id)));
 	const assignmentIds = assignments.map((a) => a.id);
@@ -114,12 +123,16 @@ async function getIncompleteStudentEmailsByAssignment(
 	// 1. All class members for every class with a due assignment
 	const membersByClass = new Map<string, string[]>();
 	for (const ids of chunk(classIds, IN_FILTER_CHUNK)) {
-		const { data, error } = await adminClient
-			.from('class_memberships')
-			.select('class_id, student_id')
-			.in('class_id', ids);
-		if (error) throw new BatchQueryError('class_memberships', error);
-		for (const m of toRecordArray(data)) {
+		const rows = await fetchAllRows('class_memberships', (from, to) =>
+			adminClient
+				.from('class_memberships')
+				.select('class_id, student_id')
+				.in('class_id', ids)
+				.order('class_id')
+				.order('student_id')
+				.range(from, to)
+		);
+		for (const m of rows) {
 			if (typeof m.class_id !== 'string' || typeof m.student_id !== 'string') continue;
 			const list = membersByClass.get(m.class_id) ?? [];
 			list.push(m.student_id);
@@ -130,13 +143,17 @@ async function getIncompleteStudentEmailsByAssignment(
 	// 2. Students who have already completed any of the due assignments
 	const completedByAssignment = new Map<string, Set<string>>();
 	for (const ids of chunk(assignmentIds, IN_FILTER_CHUNK)) {
-		const { data, error } = await adminClient
-			.from('assignment_progress')
-			.select('assignment_id, student_id, completed_at')
-			.in('assignment_id', ids)
-			.not('completed_at', 'is', null);
-		if (error) throw new BatchQueryError('assignment_progress', error);
-		for (const p of toRecordArray(data)) {
+		const rows = await fetchAllRows('assignment_progress', (from, to) =>
+			adminClient
+				.from('assignment_progress')
+				.select('assignment_id, student_id, completed_at')
+				.in('assignment_id', ids)
+				.not('completed_at', 'is', null)
+				.order('assignment_id')
+				.order('student_id')
+				.range(from, to)
+		);
+		for (const p of rows) {
 			if (typeof p.assignment_id !== 'string' || typeof p.student_id !== 'string') continue;
 			if (typeof p.completed_at !== 'string') continue;
 			const set = completedByAssignment.get(p.assignment_id) ?? new Set<string>();
@@ -156,11 +173,6 @@ async function getIncompleteStudentEmailsByAssignment(
 		for (const id of incomplete) allIncompleteIds.add(id);
 	}
 
-	if (allIncompleteIds.size === 0) {
-		for (const assignment of assignments) emailsByAssignment.set(assignment.id, []);
-		return emailsByAssignment;
-	}
-
 	// 3. Of those, the students who have opted in to email reminders
 	const eligibleIds = new Set<string>();
 	for (const ids of chunk(Array.from(allIncompleteIds), IN_FILTER_CHUNK)) {
@@ -175,21 +187,81 @@ async function getIncompleteStudentEmailsByAssignment(
 		}
 	}
 
-	// 4. Auth emails for exactly the eligible ids
-	const emailById = await resolveUserEmails(adminClient, eligibleIds);
+	// 4. Auth emails for exactly the eligible ids. The lookup leaves out ids it
+	// could not resolve, so "nobody resolved" means it failed, not that there
+	// is nobody to remind.
+	let emailById: Map<string, string>;
+	try {
+		emailById = await resolveUserEmails(adminClient, eligibleIds);
+	} catch (err: unknown) {
+		throw new BatchQueryError('auth users', err);
+	}
+	if (eligibleIds.size > 0 && emailById.size === 0) {
+		throw new BatchQueryError(
+			'auth users',
+			new Error(`no email resolved for ${eligibleIds.size} students`)
+		);
+	}
 
 	for (const assignment of assignments) {
 		const incomplete = incompleteByAssignment.get(assignment.id) ?? [];
 		const emails: string[] = [];
+		let unresolved = 0;
 		for (const studentId of incomplete) {
 			if (!eligibleIds.has(studentId)) continue;
 			const email = emailById.get(studentId);
 			if (email) emails.push(email);
+			else unresolved++;
 		}
-		emailsByAssignment.set(assignment.id, emails);
+		recipientsByAssignment.set(assignment.id, { emails, unresolved });
 	}
 
-	return emailsByAssignment;
+	return recipientsByAssignment;
+}
+
+type ReminderKind = '3day' | '1day';
+const KINDS: readonly ReminderKind[] = ['3day', '1day'];
+
+const REMINDER_KINDS: Record<
+	ReminderKind,
+	{ flag: 'reminder_3day_sent' | 'reminder_sent'; heading: string; when: string }
+> = {
+	'3day': { flag: 'reminder_3day_sent', heading: 'Assignment Due in 3 Days', when: 'in 3 days' },
+	'1day': { flag: 'reminder_sent', heading: 'Assignment Due Tomorrow', when: 'tomorrow' }
+};
+
+/** The reminder for one assignment; the same body goes to every recipient. */
+function buildReminder(
+	kind: ReminderKind,
+	assignment: ValidAssignment,
+	className: string,
+	siteOrigin: string
+): { subject: string; html: string } {
+	const { heading, when } = REMINDER_KINDS[kind];
+	const title = escapeHtml(assignment.title);
+	const safeClassName = escapeHtml(className);
+	const assignmentUrl = `${siteOrigin}/classes/${encodeURIComponent(assignment.class_id)}/assignments/${encodeURIComponent(assignment.id)}`;
+	return {
+		subject: subjectLine(
+			`Reminder: Assignment "${assignment.title}" for ${className} is due ${when}`
+		),
+		html: `
+			<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
+				<h2>${heading}</h2>
+				<p>This is a reminder that the assignment <strong>&quot;${title}&quot;</strong> for <strong>${safeClassName}</strong> is due ${when}.</p>
+				<p>Make sure to complete it before the deadline!</p>
+				<p>
+					<a href="${escapeHtml(assignmentUrl)}" style="display: inline-block; padding: 12px 24px; background-color: #4f46e5; color: white; text-decoration: none; border-radius: 8px;">
+						Go to Assignment
+					</a>
+				</p>
+				<p style="margin-top: 24px; font-size: 12px; color: #666;">
+					<a href="${escapeHtml(siteOrigin)}/profile" style="color: #666;">Manage email preferences</a> &middot;
+					You're receiving this because you're enrolled in ${safeClassName}
+				</p>
+			</div>
+		`
+	};
 }
 
 export const POST: RequestHandler = async ({ request, url }) => {
@@ -222,166 +294,117 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const in24Hours = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 	const in3Days = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
 
-	let totalRemindersSent = 0;
-
-	// --- 3-day reminders ---
-	// Find assignments due within 3 days (but more than 1 day away) that haven't had 3-day reminder sent
-	const { data: threeDayData, error: threeDayError } = await adminClient
-		.from('assignments')
-		.select('id, title, class_id')
-		.eq('reminder_3day_sent', false)
-		.gt('due_date', in24Hours.toISOString())
-		.lte('due_date', in3Days.toISOString());
-
-	if (threeDayError) {
-		return json({ error: 'Failed to query assignments for 3-day reminders' }, { status: 500 });
-	}
-
-	const threeDayAssignments = toValidAssignments(threeDayData);
-
-	// --- 1-day reminders ---
-	// Find assignments due within 24 hours that haven't had 1-day reminder sent
-	const { data: oneDayData, error: oneDayError } = await adminClient
-		.from('assignments')
-		.select('id, title, class_id')
-		.eq('reminder_sent', false)
-		.gte('due_date', now.toISOString())
-		.lte('due_date', in24Hours.toISOString());
-
-	if (oneDayError) {
-		return json({ error: 'Failed to query assignments for 1-day reminders' }, { status: 500 });
-	}
-
-	const oneDayAssignments = toValidAssignments(oneDayData);
-
-	// Prefetch class names + recipient lists for BOTH windows in one batched pass.
-	// A failed batch query aborts the run rather than silently marking every
-	// assignment as reminded with zero recipients.
-	const allDueAssignments = [...threeDayAssignments, ...oneDayAssignments];
+	// Everything the run needs, for BOTH windows, in one batched pass. A failed
+	// query aborts the run rather than marking assignments as reminded with
+	// zero recipients.
+	const dueByKind: Record<ReminderKind, ValidAssignment[]> = { '3day': [], '1day': [] };
 	let classNameById: Map<string, string>;
-	let emailsByAssignment: Map<string, string[]>;
+	let recipientsByAssignment: Map<string, Recipients>;
 	try {
+		// 3-day reminders: due within 3 days but more than 1 day away.
+		dueByKind['3day'] = toValidAssignments(
+			await fetchAllRows('assignments', (from, to) =>
+				adminClient
+					.from('assignments')
+					.select('id, title, class_id')
+					.eq('reminder_3day_sent', false)
+					.gt('due_date', in24Hours.toISOString())
+					.lte('due_date', in3Days.toISOString())
+					.order('id')
+					.range(from, to)
+			)
+		);
+		// 1-day reminders: due within 24 hours.
+		dueByKind['1day'] = toValidAssignments(
+			await fetchAllRows('assignments', (from, to) =>
+				adminClient
+					.from('assignments')
+					.select('id, title, class_id')
+					.eq('reminder_sent', false)
+					.gte('due_date', now.toISOString())
+					.lte('due_date', in24Hours.toISOString())
+					.order('id')
+					.range(from, to)
+			)
+		);
+
+		const allDueAssignments = [...dueByKind['3day'], ...dueByKind['1day']];
 		classNameById = await fetchClassNames(
 			adminClient,
 			Array.from(new Set(allDueAssignments.map((a) => a.class_id)))
 		);
-		emailsByAssignment = await getIncompleteStudentEmailsByAssignment(
-			adminClient,
-			allDueAssignments
-		);
+		recipientsByAssignment = await getRecipientsByAssignment(adminClient, allDueAssignments);
 	} catch (err) {
 		const table = err instanceof BatchQueryError ? err.table : 'reminder data';
 		console.error(`reminders: failed to query ${table}`, err);
 		return json({ error: `Failed to query ${table}` }, { status: 500 });
 	}
 
-	for (const assignment of threeDayAssignments) {
-		const className = classNameById.get(assignment.class_id);
-		if (className === undefined) {
-			continue;
+	// Build every email of the run, keyed by `<kind>:<assignment id>` (the
+	// windows are disjoint, so an assignment appears under one kind only).
+	const queue: KeyedEmail[] = [];
+	/** Assignments whose flag may be set once their emails are accepted. */
+	const toMark: Array<{ key: string; kind: ReminderKind; assignmentId: string }> = [];
+	let unresolvedAssignments = 0;
+
+	for (const kind of KINDS) {
+		for (const assignment of dueByKind[kind]) {
+			const className = classNameById.get(assignment.class_id);
+			if (className === undefined) continue;
+
+			const recipients = recipientsByAssignment.get(assignment.id) ?? { emails: [], unresolved: 0 };
+			const key = `${kind}:${assignment.id}`;
+
+			if (recipients.emails.length === 0 && recipients.unresolved > 0) {
+				// There are students to remind, but none of their addresses
+				// resolved: a lookup problem, not "no recipients". Leave the
+				// flag unset so the next run retries.
+				unresolvedAssignments++;
+				console.error(
+					`reminders: no email resolved for ${recipients.unresolved} students of assignment ${assignment.id}; will retry`
+				);
+				continue;
+			}
+
+			const { subject, html } = buildReminder(kind, assignment, className, siteOrigin);
+			for (const recipientEmail of recipients.emails) {
+				queue.push({ key, email: { from: fromAddress, to: [recipientEmail], subject, html } });
+			}
+			// With no recipients at all (everyone finished or opted out) there
+			// is nothing to send and the flag is set straight away.
+			toMark.push({ key, kind, assignmentId: assignment.id });
 		}
+	}
 
-		const emailsToNotify = emailsByAssignment.get(assignment.id) ?? [];
+	const outcome = await sendKeyedEmailBatches(resend, queue, 'reminders');
 
-		if (emailsToNotify.length === 0) {
-			await adminClient
+	// Set the flag for every assignment whose emails were all accepted.
+	const deliveredIds: Record<ReminderKind, string[]> = { '3day': [], '1day': [] };
+	for (const entry of toMark) {
+		if (!outcome.failedKeys.has(entry.key)) deliveredIds[entry.kind].push(entry.assignmentId);
+	}
+	let flagUpdatesFailed = 0;
+	for (const kind of KINDS) {
+		const flag = REMINDER_KINDS[kind].flag;
+		for (const ids of chunk(deliveredIds[kind], IN_FILTER_CHUNK)) {
+			const { error } = await adminClient
 				.from('assignments')
-				.update({ reminder_3day_sent: true })
-				.eq('id', assignment.id);
-			continue;
-		}
-
-		// Send 3-day reminder emails
-		const threeDayAssignmentUrl = `${siteOrigin}/classes/${assignment.class_id}/assignments/${assignment.id}`;
-		const sendResults = await Promise.allSettled(
-			emailsToNotify.map((recipientEmail) =>
-				resend.emails.send({
-					from: fromAddress,
-					to: [recipientEmail],
-					subject: `Reminder: Assignment "${assignment.title}" for ${className} is due in 3 days`,
-					html: `
-						<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
-							<h2>Assignment Due in 3 Days</h2>
-							<p>This is a reminder that the assignment <strong>"${assignment.title}"</strong> for <strong>${className}</strong> is due in 3 days.</p>
-							<p>Make sure to complete it before the deadline!</p>
-							<p>
-								<a href="${threeDayAssignmentUrl}" style="display: inline-block; padding: 12px 24px; background-color: #4f46e5; color: white; text-decoration: none; border-radius: 8px;">
-									Go to Assignment
-								</a>
-							</p>
-							<p style="margin-top: 24px; font-size: 12px; color: #666;">
-								<a href="${siteOrigin}/profile" style="color: #666;">Manage email preferences</a> &middot;
-								You're receiving this because you're enrolled in ${className}
-							</p>
-						</div>
-					`
-				})
-			)
-		);
-
-		for (const result of sendResults) {
-			if (result.status === 'fulfilled' && !result.value.error) {
-				totalRemindersSent++;
+				.update({ [flag]: true })
+				.in('id', ids);
+			if (error) {
+				// The emails went out but the flag didn't stick: the next run
+				// will send these again. Loud, because that means duplicates.
+				flagUpdatesFailed += ids.length;
+				console.error(`reminders: failed to set ${flag} for ${ids.length} assignments`, error);
 			}
 		}
-
-		// Mark 3-day reminder as sent
-		await adminClient
-			.from('assignments')
-			.update({ reminder_3day_sent: true })
-			.eq('id', assignment.id);
 	}
 
-	for (const assignment of oneDayAssignments) {
-		const className = classNameById.get(assignment.class_id);
-		if (className === undefined) {
-			continue;
-		}
-
-		const emailsToNotify = emailsByAssignment.get(assignment.id) ?? [];
-
-		if (emailsToNotify.length === 0) {
-			await adminClient.from('assignments').update({ reminder_sent: true }).eq('id', assignment.id);
-			continue;
-		}
-
-		// Send 1-day reminder emails
-		const oneDayAssignmentUrl = `${siteOrigin}/classes/${assignment.class_id}/assignments/${assignment.id}`;
-		const oneDaySendResults = await Promise.allSettled(
-			emailsToNotify.map((recipientEmail) =>
-				resend.emails.send({
-					from: fromAddress,
-					to: [recipientEmail],
-					subject: `Reminder: Assignment "${assignment.title}" for ${className} is due tomorrow`,
-					html: `
-						<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px;">
-							<h2>Assignment Due Tomorrow</h2>
-							<p>This is a reminder that the assignment <strong>"${assignment.title}"</strong> for <strong>${className}</strong> is due tomorrow.</p>
-							<p>Make sure to complete it before the deadline!</p>
-							<p>
-								<a href="${oneDayAssignmentUrl}" style="display: inline-block; padding: 12px 24px; background-color: #4f46e5; color: white; text-decoration: none; border-radius: 8px;">
-									Go to Assignment
-								</a>
-							</p>
-							<p style="margin-top: 24px; font-size: 12px; color: #666;">
-								<a href="${siteOrigin}/profile" style="color: #666;">Manage email preferences</a> &middot;
-								You're receiving this because you're enrolled in ${className}
-							</p>
-						</div>
-					`
-				})
-			)
-		);
-
-		for (const result of oneDaySendResults) {
-			if (result.status === 'fulfilled' && !result.value.error) {
-				totalRemindersSent++;
-			}
-		}
-
-		// Mark 1-day reminder as sent
-		await adminClient.from('assignments').update({ reminder_sent: true }).eq('id', assignment.id);
-	}
-
-	return json({ ok: true, reminders_sent: totalRemindersSent });
+	return json({
+		ok: outcome.failed === 0 && unresolvedAssignments === 0 && flagUpdatesFailed === 0,
+		reminders_sent: outcome.sent,
+		reminders_failed: outcome.failed,
+		assignments_awaiting_retry: outcome.failedKeys.size + unresolvedAssignments,
+		flag_updates_failed: flagUpdatesFailed
+	});
 };

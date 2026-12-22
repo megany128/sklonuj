@@ -45,6 +45,9 @@ interface ScoreEntry {
 	correct: number;
 }
 
+/** Matches the `classes.struggling_threshold` column default (migration 020). */
+const DEFAULT_STRUGGLING_THRESHOLD = 50;
+
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -93,7 +96,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const [teacherResult, studentResult, archivedResult] = await Promise.all([
 		supabase
 			.from('classes')
-			.select('id, name, class_code, level, archived, created_at')
+			.select('id, name, class_code, level, archived, created_at, struggling_threshold')
 			.eq('teacher_id', user.id)
 			.eq('archived', false)
 			.order('created_at', { ascending: false }),
@@ -110,10 +113,24 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	]);
 
 	const teacherClasses: ClassRow[] = [];
+	// Each class's own "struggling below" accuracy threshold (set by the teacher
+	// on the class; 50 is the column default).
+	const strugglingThresholdByClass = new Map<string, number>();
 	if (!teacherResult.error && Array.isArray(teacherResult.data)) {
 		for (const row of teacherResult.data) {
 			if (isClassRow(row)) {
-				teacherClasses.push(row);
+				teacherClasses.push({
+					id: row.id,
+					name: row.name,
+					class_code: row.class_code,
+					level: row.level,
+					archived: row.archived,
+					created_at: row.created_at
+				});
+				const threshold: unknown = isRecord(row) ? row.struggling_threshold : undefined;
+				if (typeof threshold === 'number') {
+					strugglingThresholdByClass.set(row.id, threshold);
+				}
 			}
 		}
 	}
@@ -294,10 +311,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			assignmentCount: number;
 			avgAccuracy: number | null;
 			studentsBelowThreshold: number;
+			strugglingThreshold: number;
 		}
 	> = [];
 	for (const cls of teacherClasses) {
 		const classStudents = classStudentMap.get(cls.id) ?? [];
+		const strugglingThreshold =
+			strugglingThresholdByClass.get(cls.id) ?? DEFAULT_STRUGGLING_THRESHOLD;
 		let accuracySum = 0;
 		let accuracyCount = 0;
 		let belowThreshold = 0;
@@ -307,7 +327,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			if (accuracy !== undefined && accuracy !== null) {
 				accuracySum += accuracy;
 				accuracyCount++;
-				if (accuracy < 50) {
+				if (accuracy < strugglingThreshold) {
 					belowThreshold++;
 				}
 			}
@@ -318,7 +338,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			studentCount: studentCountMap.get(cls.id) ?? 0,
 			assignmentCount: assignmentCountMap.get(cls.id) ?? 0,
 			avgAccuracy: accuracyCount > 0 ? Math.round(accuracySum / accuracyCount) : null,
-			studentsBelowThreshold: belowThreshold
+			studentsBelowThreshold: belowThreshold,
+			strugglingThreshold
 		});
 	}
 

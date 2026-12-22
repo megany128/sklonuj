@@ -24,9 +24,10 @@
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import Confetti from '$lib/components/ui/Confetti.svelte';
 	import { slide, fly, fade, scale } from 'svelte/transition';
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
+	import { dev } from '$app/environment';
 	import { get } from 'svelte/store';
-	import { afterNavigate, goto, replaceState } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type {
@@ -96,7 +97,6 @@
 	} from '$lib/engine/level-settings';
 	import {
 		progress,
-		STORAGE_USER_KEY,
 		recordResult,
 		recordMultiStepResult,
 		setLevel,
@@ -106,7 +106,14 @@
 		updateLongestStreak
 	} from '$lib/engine/progress';
 	import { hasMasteryCelebrated, markMasteryCelebrated } from '$lib/engine/mastery-celebrations';
-	import { mergeProgress, loadProgressFromLocalStorage } from '$lib/engine/progress-merge';
+	import {
+		markAccountHoldsLocalProgress,
+		onBeforeSignOut,
+		onLocalUserStateCleared,
+		progressFromSavedRow,
+		reconcileProgressOnLoad,
+		trackPendingSync
+	} from '$lib/components/local-user-state';
 	import {
 		adjectiveCellsByCase,
 		cachedPoolSize,
@@ -149,12 +156,13 @@
 	import { declensionNoteForSlot } from '$lib/utils/declension-note-slot';
 	import { paradigmRuleApplies } from '$lib/utils/paradigm-endings';
 	import { capitalizeSentence } from '$lib/utils/sentence-case';
-	import { recordPractice } from '$lib/engine/streak';
+	import { getStreakForSync, recordPractice } from '$lib/engine/streak';
 	import {
 		loadPronounBank,
 		loadPronounTemplates,
 		generatePronounFormProduction,
 		generatePronounSentenceDrill,
+		hasBarePronounForm,
 		getPronounCandidates,
 		weightedRandomPronoun,
 		makePlaceholderWord
@@ -186,6 +194,7 @@
 	import { enqueueRetry, takeDueRetry, type RetryItem } from '$lib/engine/retry-queue';
 	import type { LockedCase } from '$lib/components/case-pill-bar';
 	import {
+		createChapterWordIndex,
 		GENERAL_WORDS_FROM_CHAPTER_INDEX,
 		pickChapterPool,
 		splitChapterPools,
@@ -207,6 +216,18 @@
 	import DrillCard from '$lib/components/DrillCard.svelte';
 	import MultiStepCard from '$lib/components/MultiStepCard.svelte';
 	import LearningCard from '$lib/components/LearningCard.svelte';
+	import LingofableStoryCard from '$lib/components/LingofableStoryCard.svelte';
+	import LingofableStrip from '$lib/components/LingofableStrip.svelte';
+	import { storyForShowing, type LingofableStory } from '$lib/lingofable/stories';
+	import {
+		declineLingofable,
+		hideStoryAd,
+		loadStoryAdRecord,
+		localDay,
+		recordStoryAdShown,
+		shouldShowStoryAd,
+		storyAdDebugShowing
+	} from '$lib/engine/story-ad';
 	import {
 		caseIntroCard,
 		deckIntroCard,
@@ -300,23 +321,31 @@
 				deckJson = json;
 			}
 		}
+		// The totals go out under the practice day they were counted on, which
+		// after 05:00 UTC is no longer today's.
+		const sessionDate = todayDate;
 		if (sessionDirty) {
 			payload['session'] = {
-				sessionDate: getTodayDate(),
+				sessionDate,
 				questionsAttempted: todayAttempted,
 				questionsCorrect: todayCorrect,
 				caseScores: todayCaseScores
 			};
 		}
+		// The day streak rides along: recordPractice only updates this device.
+		const streakForSync = getStreakForSync();
+		if (streakForSync !== null) payload['streak'] = streakForSync;
 		const sentProgress = progressDirty;
 		const sentSession = sessionDirty;
 		progressDirty = false;
 		sessionDirty = false;
+		rollTodayCounters();
 
 		const body = JSON.stringify(payload);
 		// keepalive lets the request complete through navigation and unload
 		// so the server doesn't see the connection get aborted mid-flight.
-		fetch('/api/sync', {
+		const syncedUserId = user.id;
+		const request = fetch('/api/sync', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			keepalive: fitsKeepalive(body),
@@ -324,6 +353,7 @@
 		})
 			.then(async (res) => {
 				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+				if (sentProgress) markAccountHoldsLocalProgress(syncedUserId);
 				if (deckJson === null) return;
 				// A failed deck merge doesn't fail the sync, so only the
 				// server's word that it stored them retires these totals.
@@ -331,10 +361,25 @@
 				if (isRecord(reply) && reply['deckSaved'] === true) syncedDeckJson = deckJson;
 			})
 			.catch(() => {
-				// Leave it for the next flush; the next answer schedules one.
+				// Leave it for the next flush; the next answer schedules one. Totals
+				// of a practice day that has since ended were reset with the day
+				// and can no longer be resent.
 				progressDirty ||= sentProgress;
-				sessionDirty ||= sentSession;
+				sessionDirty ||= sentSession && todayDate === sessionDate;
 			});
+		// Pages that read what this writes (the profile) wait for it.
+		trackPendingSync(request);
+	}
+
+	/** Forget what was queued: it was built from data that is no longer this user's. */
+	function dropPendingSync(): void {
+		if (syncTimer) {
+			clearTimeout(syncTimer);
+			syncTimer = null;
+		}
+		progressDirty = false;
+		sessionDirty = false;
+		syncedDeckJson = null;
 	}
 
 	function scheduleSync(): void {
@@ -348,10 +393,15 @@
 		scheduleSync();
 	}
 
-	// Practice session tracking (per-day upsert)
+	// Practice session tracking (per-day upsert). The three counters are
+	// absolute totals for one practice day, `todayDate`; they start over when
+	// the practice day changes (see rollTodayCounters) instead of piling
+	// yesterday's answers onto today's row.
+	type SessionCaseScores = Record<string, { attempted: number; correct: number }>;
 	let todayAttempted = $state(0);
 	let todayCorrect = $state(0);
-	let todayCaseScores = $state<Record<string, { attempted: number; correct: number }>>({});
+	let todayCaseScores = $state<SessionCaseScores>({});
+	let todayDate = practiceDate();
 	let guestSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	// Anonymous leaderboard identity (localStorage + cookie, see $lib/engine/guest-id).
 	// Set once in the init effect; null while signed in or before hydration.
@@ -398,7 +448,25 @@
 		guestSyncTimer = setTimeout(flushGuestSessionSync, SYNC_INTERVAL_MS);
 	}
 
+	function resetTodayCounters(): void {
+		todayAttempted = 0;
+		todayCorrect = 0;
+		todayCaseScores = {};
+		todayDate = getTodayDate();
+	}
+
+	/** Start the counters over once the practice day they belong to has ended. */
+	function rollTodayCounters(): void {
+		if (getTodayDate() !== todayDate) resetTodayCounters();
+	}
+
 	function recordSessionActivity(correct: boolean, caseKey?: string): void {
+		if (getTodayDate() !== todayDate) {
+			// Yesterday's unsent totals go out under yesterday's date first;
+			// the flush then starts the counters over (a guest has none to send).
+			if (user && sessionDirty) flushSync();
+			rollTodayCounters();
+		}
 		todayAttempted++;
 		if (correct) todayCorrect++;
 		if (caseKey) {
@@ -418,30 +486,85 @@
 		}
 	}
 
+	function isSessionCaseScores(value: unknown): value is SessionCaseScores {
+		if (!isRecord(value)) return false;
+		return Object.values(value).every(
+			(v) => isRecord(v) && typeof v.attempted === 'number' && typeof v.correct === 'number'
+		);
+	}
+
+	/**
+	 * Fetch the account's totals for today and count on from them. The reply
+	 * can arrive after the learner has already answered, so it never replaces
+	 * the counters: what was answered since the request left is added on top.
+	 * Answers from before it (a guest who just signed in) are already in the
+	 * guest-session upload, which the server merges by MAX, so they count as
+	 * the floor and not as extra.
+	 */
 	function loadTodaySession(): void {
 		if (!user) return;
+		rollTodayCounters();
+		const forUserId = user.id;
+		const forDate = todayDate;
+		const before = {
+			attempted: todayAttempted,
+			correct: todayCorrect,
+			// Entries are copied: recording an answer updates them in place, and
+			// this must stay what the counters were when the request left.
+			caseScores: Object.fromEntries(
+				Object.entries(todayCaseScores).map(([key, score]) => [key, { ...score }])
+			)
+		};
 		// Load via server API to avoid browser client auth issues
 		fetch('/api/sync')
 			.then((res) => res.json())
-			.then(
-				(data: {
-					todaySession?: {
-						questions_attempted: number;
-						questions_correct: number;
-						case_scores?: Record<string, { attempted: number; correct: number }>;
+			.then((data: unknown) => {
+				// A reply for another day or another account is of no use.
+				if (user?.id !== forUserId || todayDate !== forDate) return;
+				const session = isRecord(data) ? data.todaySession : null;
+				if (!isRecord(session)) return;
+				const serverAttempted = session.questions_attempted;
+				const serverCorrect = session.questions_correct;
+				if (typeof serverAttempted !== 'number' || typeof serverCorrect !== 'number') return;
+				todayAttempted =
+					Math.max(serverAttempted, before.attempted) + (todayAttempted - before.attempted);
+				todayCorrect = Math.max(serverCorrect, before.correct) + (todayCorrect - before.correct);
+				const serverCases = isSessionCaseScores(session.case_scores) ? session.case_scores : {};
+				const merged: SessionCaseScores = {};
+				const keys = new Set([...Object.keys(serverCases), ...Object.keys(todayCaseScores)]);
+				for (const key of keys) {
+					const server = serverCases[key] ?? { attempted: 0, correct: 0 };
+					const then = before.caseScores[key] ?? { attempted: 0, correct: 0 };
+					const now = todayCaseScores[key] ?? then;
+					merged[key] = {
+						attempted:
+							Math.max(server.attempted, then.attempted) + (now.attempted - then.attempted),
+						correct: Math.max(server.correct, then.correct) + (now.correct - then.correct)
 					};
-				}) => {
-					if (data.todaySession) {
-						todayAttempted = data.todaySession.questions_attempted;
-						todayCorrect = data.todaySession.questions_correct;
-						if (data.todaySession.case_scores) {
-							todayCaseScores = data.todaySession.case_scores;
-						}
-					}
 				}
-			)
+				todayCaseScores = merged;
+			})
 			.catch(() => {});
 	}
+
+	// Signing in or out without leaving the page (the auth modal, another
+	// tab): nothing queued for the previous user may reach the new one, and
+	// the new account's totals for today have to be fetched before counting on.
+	// The first run is the page load, which the init below already covers.
+	let countersUserId: string | null | undefined = undefined;
+	$effect(() => {
+		const current = user?.id ?? null;
+		const previous = countersUserId;
+		countersUserId = current;
+		if (previous === undefined || previous === current) return;
+		untrack(() => {
+			dropPendingSync();
+			// A guest's answers today stay as the floor (see loadTodaySession);
+			// another account's do not carry over.
+			if (previous !== null) resetTodayCounters();
+			if (current !== null) loadTodaySession();
+		});
+	});
 
 	interface ParadigmEntry {
 		id: string;
@@ -457,47 +580,6 @@
 
 	const SETTINGS_STORAGE_KEY = 'sklonuj_settings';
 	const LEVEL_SETTINGS_STORAGE_KEY = 'sklonuj_level_settings';
-	const ANON_SESSION_STASH_KEY = 'sklonuj_anon_session';
-
-	/** Stash current anon session stats so they can be synced after sign-up. */
-	function stashAnonSession(): void {
-		if (user) return;
-		const attempted = sessionCorrect + sessionWrong;
-		if (attempted === 0) return;
-		const today = new Date().toISOString().slice(0, 10);
-		localStorage.setItem(
-			ANON_SESSION_STASH_KEY,
-			JSON.stringify({
-				sessionDate: today,
-				questionsAttempted: attempted,
-				questionsCorrect: sessionCorrect,
-				caseScores: sessionCaseMisses
-			})
-		);
-	}
-
-	/** After login, sync any stashed anon session to the server. */
-	function syncStashedAnonSession(): void {
-		const raw = localStorage.getItem(ANON_SESSION_STASH_KEY);
-		if (!raw) return;
-		let stash: unknown;
-		try {
-			stash = JSON.parse(raw);
-		} catch {
-			localStorage.removeItem(ANON_SESSION_STASH_KEY);
-			return;
-		}
-		fetch('/api/sync', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ session: stash })
-		})
-			.then((res) => {
-				if (res.ok) localStorage.removeItem(ANON_SESSION_STASH_KEY);
-			})
-			.catch(() => {});
-	}
-
 	function getDefaultSettings(): DrillSettings {
 		return {
 			selectedCases: ALL_CASES,
@@ -613,7 +695,6 @@
 	let lastResult: DrillResult | null = $state(null);
 	let paradigmNotes: Record<string, string> | null = $state(null);
 	let submitted = $state(false);
-	let advanceTimer: ReturnType<typeof setTimeout> | null = $state(null);
 	let initialized = $state(false);
 	let wordsLoading = $state(true);
 	let ttsAvailable = $state(false);
@@ -629,17 +710,17 @@
 		page.url.searchParams.get('modal') === 'welcome' ? 'welcome' : 'login'
 	);
 
-	// Auto-open modal when ?modal= query param is present (dev convenience)
+	// Auto-open modal when ?modal= query param is present (dev builds only)
 	$effect(() => {
-		if (page.url.searchParams.has('modal')) {
+		if (dev && page.url.searchParams.has('modal')) {
 			authModalOpen = true;
 		}
 	});
 
-	// Simulate achievement toast when ?toast=achievement is present (dev convenience)
+	// Simulate achievement toast when ?toast=achievement is present (dev builds only)
 	let devToastShown = $state(false);
 	$effect(() => {
-		if (!devToastShown && page.url.searchParams.get('toast') === 'achievement') {
+		if (dev && !devToastShown && page.url.searchParams.get('toast') === 'achievement') {
 			devToastShown = true;
 			addToast('First Steps — Achievement unlocked!', '', {
 				icon: BADGE_ICONS['first_steps'],
@@ -742,6 +823,21 @@
 		userAdjectiveForm?: string;
 	}
 	let assignmentMistakes = $state<AssignmentMistake[]>([]);
+	// The mistakes the server has not been given yet. Each progress POST
+	// carries only these (not the whole running list again with every answer)
+	// and they are retired once a POST that carried them succeeds.
+	let unsentAssignmentMistakes: AssignmentMistake[] = [];
+
+	function addAssignmentMistake(mistake: AssignmentMistake): void {
+		// Keep only the last 20 mistakes
+		assignmentMistakes = [...assignmentMistakes, mistake].slice(-20);
+		unsentAssignmentMistakes = [...unsentAssignmentMistakes, mistake].slice(-20);
+	}
+
+	function clearAssignmentMistakes(): void {
+		assignmentMistakes = [];
+		unsentAssignmentMistakes = [];
+	}
 
 	function clearAssignmentErrorAfterDelay(): void {
 		if (assignmentErrorTimer) clearTimeout(assignmentErrorTimer);
@@ -997,7 +1093,7 @@
 		selectedCase = 'all';
 		chapterBook = null;
 		chapterSelection = null;
-		assignmentMistakes = [];
+		clearAssignmentMistakes();
 		// If assignment is already completed, show the celebration immediately
 		if (assignment.completedAt !== null && !suppressCompletionModal) {
 			showCompletionModal = true;
@@ -1027,7 +1123,7 @@
 		assignmentToastMatch = null;
 		assignmentId = null;
 		assignmentInfo = null;
-		assignmentMistakes = [];
+		clearAssignmentMistakes();
 		// Keep the assignments list collapsed — less intrusive when returning to free practice
 		assignmentsPanelExpanded = false;
 		generateNextQuestion();
@@ -1103,62 +1199,84 @@
 			...(drillType ? { drillType } : {}),
 			...(prompt ? { prompt } : {})
 		};
-		// Keep only the last 20 mistakes
-		assignmentMistakes = [...assignmentMistakes, mistake].slice(-20);
+		addAssignmentMistake(mistake);
+	}
+
+	/** POST one answer's assignment progress; a network failure or a 5xx is tried once more. */
+	async function postAssignmentProgress(body: string): Promise<Response> {
+		const send = (): Promise<Response> =>
+			fetch('/api/assignment-progress', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body
+			});
+		try {
+			const res = await send();
+			if (res.status < 500) return res;
+		} catch {
+			// fall through to the second try
+		}
+		return send();
+	}
+
+	function applyAssignmentProgressReply(forAssignmentId: string, data: unknown): void {
+		// The learner may have left the assignment while the request was out.
+		if (assignmentId !== forAssignmentId || !assignmentInfo) return;
+		if (!isRecord(data) || typeof data.questions_attempted !== 'number') return;
+		const wasCompleted = assignmentInfo.completedAt !== null;
+		const updated: AssignmentInfo = {
+			...assignmentInfo,
+			attempted: data.questions_attempted,
+			correct:
+				typeof data.questions_correct === 'number'
+					? data.questions_correct
+					: assignmentInfo.correct,
+			completedAt: typeof data.completed_at === 'string' ? data.completed_at : null
+		};
+		assignmentInfo = updated;
+		// Show completion modal when assignment just became completed
+		if (!wasCompleted && updated.completedAt !== null) {
+			showCompletionModal = true;
+		}
+		// Also update the student assignments panel if it's showing
+		studentAssignments = studentAssignments.map((a) =>
+			a.id === forAssignmentId
+				? {
+						...a,
+						attempted: updated.attempted,
+						correct: updated.correct,
+						completedAt: updated.completedAt
+					}
+				: a
+		);
 	}
 
 	function recordAssignmentProgress(correct: boolean, caseKey?: string, numberKey?: string): void {
 		if (!assignmentId) return;
-		fetch('/api/assignment-progress', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				assignmentId,
-				correct,
-				caseKey,
-				numberKey,
-				recentMistakes: assignmentMistakes.length > 0 ? assignmentMistakes : undefined
-			})
-		})
-			.then((res) => res.json())
-			.then((data: unknown) => {
-				console.log('[assignment-progress] response:', data);
-				console.log('[assignment-progress] assignmentInfo before:', assignmentInfo);
-				if (assignmentInfo && isRecord(data) && typeof data.questions_attempted === 'number') {
-					const wasCompleted = assignmentInfo.completedAt !== null;
-					const newCompletedAt = typeof data.completed_at === 'string' ? data.completed_at : null;
-					console.log('[assignment-progress] wasCompleted:', wasCompleted);
-					console.log('[assignment-progress] newCompletedAt:', newCompletedAt);
-					assignmentInfo = {
-						...assignmentInfo,
-						attempted: data.questions_attempted,
-						correct:
-							typeof data.questions_correct === 'number'
-								? data.questions_correct
-								: assignmentInfo.correct,
-						completedAt: newCompletedAt
-					};
-					// Show completion modal when assignment just became completed
-					if (!wasCompleted && assignmentInfo.completedAt !== null) {
-						console.log('[completion] PATH 2: POST response');
-						showCompletionModal = true;
-					}
-					// Also update the student assignments panel if it's showing
-					const currentAssignmentId = assignmentId;
-					if (currentAssignmentId) {
-						studentAssignments = studentAssignments.map((a) => {
-							if (a.id !== currentAssignmentId) return a;
-							return {
-								...a,
-								attempted: assignmentInfo!.attempted,
-								correct: assignmentInfo!.correct,
-								completedAt: assignmentInfo!.completedAt
-							};
-						});
-					}
-				}
+		const forAssignmentId = assignmentId;
+		// Taken off the unsent list while in flight, so an answer given before
+		// this one is acknowledged does not send them a second time.
+		const sending = unsentAssignmentMistakes;
+		unsentAssignmentMistakes = [];
+		const body = JSON.stringify({
+			assignmentId: forAssignmentId,
+			correct,
+			caseKey,
+			numberKey,
+			recentMistakes: sending.length > 0 ? sending : undefined
+		});
+		postAssignmentProgress(body)
+			.then(async (res) => {
+				if (res.status >= 500) throw new Error(`assignment progress failed: ${res.status}`);
+				// A refusal (4xx) will not go through on a resend either.
+				if (!res.ok) return;
+				applyAssignmentProgressReply(forAssignmentId, await res.json());
 			})
 			.catch(() => {
+				// Keep the mistakes for the next answer's request.
+				if (assignmentId === forAssignmentId) {
+					unsentAssignmentMistakes = [...sending, ...unsentAssignmentMistakes].slice(-20);
+				}
 				assignmentError = 'Failed to save progress. Your work may not be recorded.';
 				clearAssignmentErrorAfterDelay();
 			});
@@ -1324,7 +1442,6 @@
 
 	// Streak tracking
 	let streak = $state(0);
-	let bestStreak = $state(0);
 
 	// Milestone toasts
 	interface MilestoneToast_ {
@@ -1363,6 +1480,8 @@
 	// handles their side effects — level bumps, chapter-mode reset, storage).
 	const initialUrlParams = page.url.searchParams;
 	const initialSelectCase = initialUrlParams.get('selectCase');
+	// `?storyad`: keep the Lingofable story card on screen, for looking at it.
+	const storyAdDebug = storyAdDebugShowing(initialUrlParams.get('storyad'));
 	const initialCases: Case[] = (initialUrlParams.get('cases') ?? '').split(',').filter(isCaseValue);
 	const initialSelectParadigm = initialUrlParams.get('selectParadigm');
 
@@ -1572,11 +1691,26 @@
 		};
 	}
 
-	/** Lower-cased coreLemmas of the selected chapter and every earlier one. */
-	function chapterLemmaSet(): Set<string> {
-		const { currentLemmas, previousChapters } = getChapterLemmas();
-		return new Set([currentLemmas, ...previousChapters].flat().map((l) => l.toLowerCase()));
-	}
+	// Which bank words a chapter teaches, and which of them a sentence takes,
+	// remembered per chapter instead of re-scanning the bank for every template
+	// of every question (see `createChapterWordIndex`).
+	const chapterWordIndex = createChapterWordIndex<WordEntry, SentenceTemplate>(
+		loadWordBank,
+		templateTakesWord
+	);
+
+	/**
+	 * coreLemmas of the selected chapter and every earlier one, as one list.
+	 * The same array for as long as the selection stands, so the index above
+	 * finds its answers by identity.
+	 */
+	let chapterLemmaList = $derived.by((): readonly string[] => {
+		if (!chapterBook || !chapterSelection) return [];
+		const chapters = kzkChapters[chapterBook].chapters;
+		const chapterIndex = chapters.findIndex((ch) => ch.id === chapterSelection);
+		if (chapterIndex < 0) return [];
+		return chapters.slice(0, chapterIndex + 1).flatMap((ch) => ch.coreLemmas);
+	});
 
 	function handleBookSelect(book: 'kzk1' | 'kzk2'): void {
 		// Re-picking the open book keeps the learner's chapter.
@@ -1768,6 +1902,13 @@
 	// rundown after repeated misses of one kind (`engine/learning-cards.ts`).
 	// A card takes the question's place until it is dismissed.
 	let learningCard = $state<LearningCardModel | null>(null);
+	// The Lingofable story card (`engine/story-ad.ts`) uses the same slot, when
+	// no learning card wants it.
+	let storyAd = $state<LingofableStory | null>(null);
+	// Set as the learner moves on from an answer they got right: the only
+	// moment the story card may come up. Any other new question clears it.
+	let storyAdChance = false;
+	let storyAdEngaged = false;
 	// The question's spoken prompt waits while a card is up.
 	let holdPromptAudio = false;
 	let heldPrompt: DrillQuestion | null = null;
@@ -2692,6 +2833,14 @@
 		return false;
 	}
 
+	// Leaving for another page of the app: send what is pending before that
+	// page's data is loaded, so it does not load a state one sync behind (the
+	// profile page used to re-run every server load on mount to make up for it).
+	beforeNavigate(() => {
+		flushSync();
+		flushGuestSessionSync();
+	});
+
 	// Its own effect, with nothing reactive read in its body, so the listeners
 	// live exactly as long as the page does.
 	$effect(() => {
@@ -2713,8 +2862,15 @@
 		window.addEventListener('beforeunload', flushPendingSyncs);
 		window.addEventListener('pagehide', flushPendingSyncs);
 		document.addEventListener('visibilitychange', handleVisibilityChange);
+		// Signing out clears this device: send what is pending while the data
+		// is still the learner's, and drop whatever is queued once it is not
+		// (a sync of the emptied store would overwrite the account's scores).
+		const stopBeforeSignOut = onBeforeSignOut(flushPendingSyncs);
+		const stopCleared = onLocalUserStateCleared(dropPendingSync);
 
 		return () => {
+			stopBeforeSignOut();
+			stopCleared();
 			window.removeEventListener('beforeunload', flushPendingSyncs);
 			window.removeEventListener('pagehide', flushPendingSyncs);
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -2723,9 +2879,11 @@
 		};
 	});
 
-	// Initialize on mount and clean up timer on destroy
-	$effect(() => {
-		if (initialized) return;
+	// Initialize once on mount and clean up the timer on destroy. This was an
+	// effect that read and then wrote `initialized`, so it ran a second time,
+	// and the teardown of the first run stopped the leaderboard refresh timer
+	// for good.
+	onMount(() => {
 		initialized = true;
 		initDarkMode();
 		warmUpVoices();
@@ -2847,31 +3005,14 @@
 			}
 		}
 
-		// Hydrate progress from server-loaded Supabase data (available before mount)
-		// Read once at init time; we don't want a reactive dependency on page.data here.
-		const savedProgress = page.data.savedProgress;
-		if (savedProgress) {
-			if (isDifficulty(savedProgress.level)) {
-				const serverProgress: Progress = {
-					level: savedProgress.level,
-					caseScores: savedProgress.case_scores,
-					paradigmScores: savedProgress.paradigm_scores,
-					lemmaScores: savedProgress.lemma_scores ?? {},
-					cellSchedule: savedProgress.cell_schedule,
-					lastSession: savedProgress.last_session ?? '',
-					longestStreak: savedProgress.longest_answer_streak ?? 0
-				};
-				const localProgress = loadProgressFromLocalStorage();
-				if (localProgress && Object.keys(localProgress.caseScores).length > 0) {
-					progress.set(mergeProgress(localProgress, serverProgress));
-				} else {
-					progress.set(serverProgress);
-				}
-				if (user) {
-					localStorage.setItem(STORAGE_USER_KEY, user.id);
-				}
-			}
-		}
+		// Hydrate progress from server-loaded Supabase data (available before
+		// mount) so the first question is drawn from the account's progress.
+		// The reconcile itself is shared with the layout, which mounts right
+		// after, gets this same outcome and does the saving: guest data is
+		// adopted, and local data stamped with another account is discarded,
+		// never merged. Read once; no reactive dependency on page.data here.
+		const serverProgress = progressFromSavedRow(page.data.savedProgress);
+		if (user && serverProgress) reconcileProgressOnLoad(user.id, serverProgress);
 
 		// Anonymous visitors get a persistent guest id (and cookie) so the global
 		// leaderboard can score them and window around them. Must precede the
@@ -2899,7 +3040,6 @@
 		// Load today's session stats if logged in (student assignments arrive
 		// in the SSR payload — see +page.server.ts)
 		if (user) {
-			syncStashedAnonSession();
 			loadTodaySession();
 		}
 
@@ -2917,12 +3057,9 @@
 		wordsLoading = false;
 
 		return () => {
-			if (advanceTimer !== null) {
-				clearTimeout(advanceTimer);
-				advanceTimer = null;
-			}
 			if (leaderboardRefreshTimer) {
 				clearInterval(leaderboardRefreshTimer);
+				leaderboardRefreshTimer = null;
 			}
 		};
 	});
@@ -3027,9 +3164,7 @@
 	 */
 	function chapterWordPool(): WordEntry[] | null {
 		if (chapterBook === null || chapterSelection === null) return null;
-		const lemmas = chapterLemmaSet();
-		if (lemmas.size === 0) return null;
-		const words = filterByParadigm(loadWordBank()).filter((w) => lemmas.has(w.lemma.toLowerCase()));
+		const words = filterByParadigm([...chapterWordIndex.chapterWordsFor(chapterLemmaList)]);
 		return words.length > 0 ? words : null;
 	}
 
@@ -3063,14 +3198,21 @@
 	 * every earlier one) that pass `accept`. The textbook teaching a word
 	 * overrides its CEFR level, so these come from the whole bank.
 	 */
-	function withChapterWords(words: WordEntry[], accept: (w: WordEntry) => boolean): WordEntry[] {
+	function withChapterWords(
+		words: WordEntry[],
+		accept: (w: WordEntry) => boolean,
+		chapterWords: readonly WordEntry[] = chapterWordIndex.chapterWordsFor(chapterLemmaList)
+	): WordEntry[] {
 		if (chapterBook === null || chapterSelection === null) return words;
-		const lemmas = chapterLemmaSet();
+		if (chapterWords.length === 0) return words;
 		const have = new Set(words.map((w) => w.lemma));
-		const extras = filterByParadigm(loadWordBank()).filter(
-			(w) => lemmas.has(w.lemma.toLowerCase()) && !have.has(w.lemma) && accept(w)
+		// The paradigm choice and the pool change per question; they are applied
+		// here, over the chapter's short list instead of the whole bank.
+		const extras = chapterWords.filter(
+			(w) =>
+				(!selectedParadigm || w.paradigm === selectedParadigm) && !have.has(w.lemma) && accept(w)
 		);
-		return [...words, ...extras];
+		return extras.length > 0 ? [...words, ...extras] : words;
 	}
 
 	/** Split candidate words into this chapter's, each earlier chapter's and general ones. */
@@ -3191,8 +3333,14 @@
 		const diffFiltered = filterByParadigm(
 			getCandidates(template, prog, { skipSingularFirst: deckAsksBothNumbers })
 		);
-		// Past its CEFR level, but not past the sentence's own filters.
-		return withChapterWords(diffFiltered, (w) => templateTakesWord(template, w));
+		// Past its CEFR level, but not past the sentence's own filters (already
+		// applied by the index, once per chapter and sentence).
+		if (chapterBook === null || chapterSelection === null) return diffFiltered;
+		return withChapterWords(
+			diffFiltered,
+			() => true,
+			chapterWordIndex.chapterWordsForTemplate(chapterLemmaList, template)
+		);
 	}
 
 	function pickWord(
@@ -3312,25 +3460,36 @@
 							candidates,
 							caseIdPool,
 							[number_],
-							drillType === 'case_identification' ? 'recognition' : 'production'
+							drillType === 'form_production'
+								? 'form_production'
+								: drillType === 'case_identification'
+									? 'recognition'
+									: 'production'
 						);
 						return pickWeightedCase(caseIdPool, (c) => cells.get(c) ?? []);
 					})();
 
+		// A pronoun asked on its own needs a bare form in that case and number
+		// (the locative has none: it only occurs after a preposition).
+		const bareCandidates = (c: Case): PronounEntry[] =>
+			candidates.filter((p) => hasBarePronounForm(p, c, number_));
+		/** Form production for `c`, or for another case when `c` is the (trivial) nominative. */
+		const formProductionFor = (c: Case): DrillQuestion | null => {
+			let fpCase = c;
+			if (fpCase === 'nom') {
+				const nonNom = pronounCases.filter((x) => x !== 'nom' && bareCandidates(x).length > 0);
+				if (nonNom.length === 0) return null;
+				fpCase = nonNom[Math.floor(Math.random() * nonNom.length)];
+			}
+			const withBareForm = bareCandidates(fpCase);
+			if (withBareForm.length === 0) return null;
+			const pronoun = pickPronoun(withBareForm, prog, fpCase, number_);
+			return generatePronounFormProduction(pronoun, fpCase, number_);
+		};
+
 		if (drillType === 'form_production') {
 			// Skip nominative for form_production (trivial)
-			let fpCase = case_;
-			if (fpCase === 'nom') {
-				const nonNom = pronounCases.filter((c) => c !== 'nom');
-				if (nonNom.length > 0) {
-					fpCase = nonNom[Math.floor(Math.random() * nonNom.length)];
-				} else {
-					return null;
-				}
-			}
-
-			const pronoun = pickPronoun(candidates, prog, fpCase, number_);
-			return generatePronounFormProduction(pronoun, fpCase, number_);
+			return formProductionFor(case_);
 		} else if (drillType === 'sentence_fill_in') {
 			// Use pronoun templates
 			const templates = loadPronounTemplates();
@@ -3343,14 +3502,7 @@
 
 			if (eligibleTemplates.length === 0) {
 				// Fall back to form production
-				let fpCase = case_;
-				if (fpCase === 'nom') {
-					const nonNom = pronounCases.filter((c) => c !== 'nom');
-					if (nonNom.length > 0) fpCase = nonNom[Math.floor(Math.random() * nonNom.length)];
-					else return null;
-				}
-				const pronoun = pickPronoun(candidates, prog, fpCase, number_);
-				return generatePronounFormProduction(pronoun, fpCase, number_);
+				return formProductionFor(case_);
 			}
 
 			const template = pickTemplate(
@@ -3363,8 +3515,7 @@
 
 			if (validCandidates.length === 0) {
 				// Fall back: pick any candidate and do form production
-				const pronoun = pickPronoun(candidates, prog, case_, number_);
-				return generatePronounFormProduction(pronoun, case_, number_);
+				return formProductionFor(case_);
 			}
 
 			const pronoun = pickPronoun(validCandidates, prog, template.requiredCase, template.number);
@@ -3720,10 +3871,6 @@
 				paradigmNotes = null;
 				submitted = false;
 				pushRecent(recentTemplateIds, fallbackQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(fallbackQ);
 			}
 		}
@@ -3734,6 +3881,22 @@
 
 	/** Show the next card due, if any (logging it); else play the held prompt. */
 	function showNextLearningCard(): void {
+		const afterCorrectAnswer = storyAdChance;
+		storyAdChance = false;
+		// A story card still up belongs to the question it was covering: the
+		// learner changed the level or the mode without closing it, so it goes
+		// rather than sit over the new question (and swallow its spoken prompt).
+		if (storyAd !== null) {
+			if (storyAdDebug === null) {
+				posthog.capture('lingofable_ad_dismissed', {
+					...drillAnalyticsProps(),
+					placement: 'drill-card',
+					story: storyAd.id,
+					action: 'moved-on'
+				});
+			}
+			storyAd = null;
+		}
 		learningCard = pickLearningCard();
 		if (learningCard !== null) {
 			posthog.capture('learning_card_shown', {
@@ -3741,10 +3904,120 @@
 				kind: learningCard.kind,
 				key: learningCard.key
 			});
+		} else if (showStoryAd(afterCorrectAnswer)) {
+			// The prompt stays held until the story card is closed.
 		} else if (heldPrompt !== null) {
 			autoPlayPrompt(heldPrompt);
 			heldPrompt = null;
 		}
+	}
+
+	/**
+	 * Put the Lingofable story card in the next question's place if this is a
+	 * moment for it (`shouldShowStoryAd`): free practice only, never over the
+	 * welcome tour, mistake review, an assignment, a "Practise 5" run or a re-ask.
+	 */
+	function showStoryAd(afterCorrectAnswer: boolean): boolean {
+		if (storyAdDebug !== null) {
+			storyAd = storyForShowing(currentLevel, storyAdDebug);
+			storyAdEngaged = true;
+			return true;
+		}
+		const today = localDay(new Date());
+		const record = loadStoryAdRecord();
+		const busy =
+			showOnboarding ||
+			practicingMistakes ||
+			assignmentId !== null ||
+			assignmentInfo !== null ||
+			practise !== null ||
+			currentRetry !== null ||
+			(question === null && multiStepQuestion === null);
+		if (
+			!shouldShowStoryAd(record, { sessionAnswers: sessionCount, afterCorrectAnswer, busy, today })
+		) {
+			return false;
+		}
+		const story = storyForShowing(currentLevel, record.shows);
+		storyAd = story;
+		storyAdEngaged = false;
+		recordStoryAdShown(today);
+		posthog.capture('lingofable_ad_shown', {
+			...drillAnalyticsProps(),
+			placement: 'drill-card',
+			story: story.id,
+			showing: record.shows + 1
+		});
+		return true;
+	}
+
+	/**
+	 * Close the story card. Following its link or "Don't show this again" hides
+	 * it on this device for good; "Keep practising" lets it come back another day.
+	 */
+	function closeStoryAd(action: 'keep' | 'open' | 'never'): void {
+		const story = storyAd;
+		if (story === null) return;
+		storyAd = null;
+		if (storyAdDebug === null) {
+			if (action === 'open') hideStoryAd();
+			if (action === 'never') {
+				declineLingofable();
+				lingofableDeclined = true;
+			}
+			posthog.capture(action === 'open' ? 'lingofable_ad_clicked' : 'lingofable_ad_dismissed', {
+				...drillAnalyticsProps(),
+				placement: 'drill-card',
+				story: story.id,
+				...(action === 'open' ? {} : { action })
+			});
+		}
+		const prompt = heldPrompt;
+		heldPrompt = null;
+		// Lingofable opens in a new tab: no prompt read out behind it.
+		if (prompt !== null && action !== 'open') autoPlayPrompt(prompt);
+	}
+
+	/**
+	 * The strip under the drill, Lingofable's permanent placement. Hidden once
+	 * the learner says no, here or on the card; read after mount, because the
+	 * answer is in this device's storage and the page is rendered without it.
+	 * Until then a script in app.html keeps a declined strip out of sight.
+	 */
+	let lingofableDeclined = $state(false);
+	onMount(() => {
+		lingofableDeclined = loadStoryAdRecord().declined;
+	});
+
+	/** The learner followed the strip's link: the card need not interrupt them later. */
+	function openLingofableStrip(): void {
+		hideStoryAd();
+		posthog.capture('lingofable_ad_clicked', {
+			...drillAnalyticsProps(),
+			placement: 'practice-strip'
+		});
+	}
+
+	/** The strip's close button: no Lingofable on this device again, strip or card. */
+	function closeLingofableStrip(): void {
+		declineLingofable();
+		lingofableDeclined = true;
+		posthog.capture('lingofable_ad_dismissed', {
+			...drillAnalyticsProps(),
+			placement: 'practice-strip',
+			action: 'never'
+		});
+	}
+
+	/** The first tap on a word in the story card, once per showing. */
+	function logStoryAdEngaged(): void {
+		if (storyAdEngaged || storyAd === null) return;
+		storyAdEngaged = true;
+		posthog.capture('lingofable_ad_engaged', {
+			...drillAnalyticsProps(),
+			placement: 'drill-card',
+			story: storyAd.id
+		});
 	}
 
 	/**
@@ -3951,10 +4224,6 @@
 				lastResult = null;
 				paradigmNotes = null;
 				submitted = false;
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(question);
 				return;
 			}
@@ -3978,10 +4247,6 @@
 			lastResult = null;
 			paradigmNotes = null;
 			submitted = false;
-			if (advanceTimer !== null) {
-				clearTimeout(advanceTimer);
-				advanceTimer = null;
-			}
 			autoPlayPrompt(question);
 			return;
 		}
@@ -4010,10 +4275,6 @@
 				paradigmNotes = pronounQ.pronoun?.notes ?? null;
 				submitted = false;
 				pushRecent(recentTemplateIds, pronounQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(pronounQ);
 			}
 			return;
@@ -4040,10 +4301,6 @@
 				paradigmNotes = null;
 				submitted = false;
 				pushRecent(recentTemplateIds, determinerQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(determinerQ);
 			}
 			return;
@@ -4082,10 +4339,6 @@
 				paradigmNotes = null;
 				submitted = false;
 				pushRecent(recentTemplateIds, demonstrativeQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(demonstrativeQ);
 				return;
 			}
@@ -4122,10 +4375,6 @@
 				paradigmNotes = pronounQ.pronoun?.notes ?? null;
 				submitted = false;
 				pushRecent(recentTemplateIds, pronounQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(pronounQ);
 				return;
 			}
@@ -4213,10 +4462,6 @@
 				paradigmNotes = null;
 				submitted = false;
 				pushRecent(recentTemplateIds, adjQ.template.id, RECENT_TEMPLATE_LIMIT);
-				if (advanceTimer !== null) {
-					clearTimeout(advanceTimer);
-					advanceTimer = null;
-				}
 				autoPlayPrompt(adjQ);
 				return;
 			}
@@ -4396,10 +4641,6 @@
 						paradigmNotes = lookupParadigmNotes(word.paradigm, word);
 						submitted = false;
 						pushRecent(recentTemplateIds, template.id, RECENT_TEMPLATE_LIMIT);
-						if (advanceTimer !== null) {
-							clearTimeout(advanceTimer);
-							advanceTimer = null;
-						}
 						return;
 					}
 				}
@@ -4415,10 +4656,6 @@
 					paradigmNotes = null;
 					submitted = false;
 					pushRecent(recentTemplateIds, adjQ.template.id, RECENT_TEMPLATE_LIMIT);
-					if (advanceTimer !== null) {
-						clearTimeout(advanceTimer);
-						advanceTimer = null;
-					}
 					autoPlayPrompt(adjQ);
 				}
 				return;
@@ -4576,11 +4813,6 @@
 		submitted = false;
 		const tid = question?.template.id;
 		if (tid) pushRecent(recentTemplateIds, tid, RECENT_TEMPLATE_LIMIT);
-
-		if (advanceTimer !== null) {
-			clearTimeout(advanceTimer);
-			advanceTimer = null;
-		}
 
 		if (question) {
 			autoPlayPrompt(question);
@@ -4754,7 +4986,7 @@
 		toasts = toasts.filter((t) => t.id !== id);
 	}
 
-	function checkMilestones(result: DrillResult): void {
+	function checkMilestones(correct: boolean, case_: Case): void {
 		const candidates: {
 			message: string;
 			icon: Component;
@@ -4763,7 +4995,7 @@
 		}[] = [];
 
 		// Streak milestones (only toast for 10+)
-		if (result.correct && streak >= 10 && [10, 25, 50].includes(streak)) {
+		if (correct && streak >= 10 && [10, 25, 50].includes(streak)) {
 			const key = `streak_${streak}`;
 			if (!celebratedMilestones.has(key)) {
 				celebratedMilestones = new Set([...celebratedMilestones, key]);
@@ -4804,8 +5036,8 @@
 		// Case mastery: 80%+ accuracy after 20+ attempts (skip nom).
 		// Only fire for the case the user just answered, and persist celebration
 		// across sessions so it doesn't re-trigger on every page load.
-		if (result.correct) {
-			const c = result.question.case;
+		if (correct) {
+			const c = case_;
 			if (c !== 'nom') {
 				const strength = getCombinedCaseStrength(c);
 				if (strength.attempts >= 20 && strength.accuracy >= 0.8) {
@@ -4832,13 +5064,37 @@
 				iconColor: candidates[0].iconColor
 			});
 		}
+	}
 
-		// Check achievement badges
-		checkAchievementBadges(result.correct);
+	/**
+	 * The bookkeeping every finished answer gets, whichever way it ended (a
+	 * typed or picked answer, a skip, a completed multi-step question): the
+	 * day streak, the practice day, milestone toasts and badges. The three
+	 * paths used to do this each in their own way and had drifted apart (a
+	 * skip never recorded the practice day or checked badges, multi-step
+	 * questions never reached a milestone).
+	 *
+	 * `scoresLeaderboard` is the one deliberate difference: a skip earns no
+	 * leaderboard points, and a multi-step question has already scored each
+	 * of its steps in `handleMultiStepStepResult`. Call it after the answer
+	 * streak has been updated, which the milestone and badge checks read.
+	 */
+	function finishAnswer(outcome: {
+		correct: boolean;
+		case: Case;
+		scoresLeaderboard: boolean;
+	}): void {
+		recordPractice();
+		recordPracticeDay();
+		if (outcome.scoresLeaderboard) updateLeaderboardAfterAnswer(outcome.correct);
+		checkMilestones(outcome.correct, outcome.case);
+		checkAchievementBadges(outcome.correct);
+		if (sessionCount === 3) {
+			posthog.capture('three_questions_completed', drillAnalyticsProps());
+		}
 	}
 
 	function checkAchievementBadges(wasCorrect: boolean): void {
-		recordPracticeDay();
 		const badgeContext: BadgeCheckContext = {
 			wasCorrect,
 			streak,
@@ -4903,7 +5159,6 @@
 			lastResult = result;
 			updateRetryQueue(result);
 			recordResult(result);
-			recordPractice();
 			if (chapterSelection) recordChapterResult(chapterSelection, false);
 			scheduleSyncToSupabase();
 			trackSessionStats(result);
@@ -4927,15 +5182,13 @@
 			} else {
 				paradigmNotes = lookupParadigmNotes(question.word.paradigm, question.word);
 			}
+			finishAnswer({ correct: false, case: question.case, scoresLeaderboard: false });
 			autoPlayAnswer(question);
 			return;
 		}
 
 		if (answer === '__advance__') {
-			if (advanceTimer !== null) {
-				clearTimeout(advanceTimer);
-				advanceTimer = null;
-			}
+			storyAdChance = lastResult?.correct === true;
 			// If the last result was a re-served mistake that was answered correctly, remove it
 			if (lastResult && lastResult.correct) {
 				const idx = mistakes.findIndex(
@@ -4984,7 +5237,6 @@
 		lastResult = result;
 		updateRetryQueue(result);
 		recordResult(result);
-		recordPractice();
 		if (chapterSelection) recordChapterResult(chapterSelection, result.correct);
 		scheduleSyncToSupabase();
 		trackSessionStats(result);
@@ -5037,7 +5289,6 @@
 			);
 		}
 		recordAssignmentProgress(result.correct, result.question.case, result.question.number);
-		updateLeaderboardAfterAnswer(result.correct);
 		checkAssignmentMatchToast();
 		posthog.capture('question_answered', {
 			...drillAnalyticsProps(),
@@ -5050,16 +5301,12 @@
 			content: result.question.wordCategory ?? 'noun',
 			topic: result.question.template.topics?.[0] ?? null
 		});
-		if (sessionCount === 3) {
-			posthog.capture('three_questions_completed', drillAnalyticsProps());
-		}
 
 		if (result.correct && result.hinted) {
 			// A hinted answer neither extends nor breaks the streak.
 			if (autoplayAudio) playCorrectSound();
 		} else if (result.correct) {
 			streak++;
-			if (streak > bestStreak) bestStreak = streak;
 			updateLongestStreak(streak);
 			if (autoplayAudio) {
 				if (streak >= 3) {
@@ -5081,7 +5328,11 @@
 			paradigmNotes = lookupParadigmNotes(question.word.paradigm, question.word);
 		}
 
-		checkMilestones(result);
+		finishAnswer({
+			correct: result.correct,
+			case: result.question.case,
+			scoresLeaderboard: true
+		});
 
 		autoPlayAnswer(question);
 	}
@@ -5109,7 +5360,6 @@
 		sessionCount++;
 		countPractiseAnswer();
 		recordMultiStepResult(result);
-		recordPractice();
 		scheduleSyncToSupabase();
 
 		// Count as correct only if all steps are correct
@@ -5136,7 +5386,6 @@
 
 		if (allCorrect) {
 			streak++;
-			if (streak > bestStreak) bestStreak = streak;
 			updateLongestStreak(streak);
 			// Per-step correct sounds + session/leaderboard updates already happen
 			// in handleMultiStepStepResult, so the summary view stays silent except
@@ -5203,7 +5452,7 @@
 				...(msSentence ? { sentence: msSentence } : {}),
 				...(msPrompt ? { prompt: msPrompt } : {})
 			};
-			assignmentMistakes = [...assignmentMistakes, msMistake].slice(-20);
+			addAssignmentMistake(msMistake);
 		}
 		recordAssignmentProgress(allCorrect, result.question.case, result.question.number);
 		checkAssignmentMatchToast();
@@ -5217,12 +5466,11 @@
 			formCorrect: result.formCorrect,
 			adjectiveCorrect: result.adjectiveCorrect
 		});
-		if (sessionCount === 3) {
-			posthog.capture('three_questions_completed', drillAnalyticsProps());
-		}
 
-		checkAchievementBadges(allCorrect);
+		// Each step already scored its own leaderboard points.
+		finishAnswer({ correct: allCorrect, case: result.question.case, scoresLeaderboard: false });
 
+		storyAdChance = allCorrect;
 		generateNextQuestion();
 	}
 
@@ -5388,7 +5636,7 @@
 	function autoPlayPrompt(q: DrillQuestion): void {
 		if (!ttsAvailable || !autoplayAudio || !hasInteracted) return;
 		// Played once the card in front of the question is dismissed.
-		if (holdPromptAudio || learningCard !== null) {
+		if (holdPromptAudio || learningCard !== null || storyAd !== null) {
 			heldPrompt = q;
 			return;
 		}
@@ -6282,7 +6530,6 @@
 				onToggleVisibility={handleGlobalLeaderboardToggle}
 				isAnonymous={user === null}
 				onSignUp={() => {
-					stashAnonSession();
 					authModalOpen = true;
 				}}
 			/>
@@ -6355,6 +6602,14 @@
 						onSecondary={() => closeLearningCard('secondary')}
 					/>
 				{/key}
+			{:else if storyAd !== null}
+				<LingofableStoryCard
+					story={storyAd}
+					onKeep={() => closeStoryAd('keep')}
+					onOpen={() => closeStoryAd('open')}
+					onNever={() => closeStoryAd('never')}
+					onEngage={logStoryAdEngaged}
+				/>
 			{:else if multiStepQuestion !== null || (drillLoading && pinnedDrillType === 'multi_step')}
 				<MultiStepCard
 					question={multiStepQuestion}
@@ -6388,6 +6643,18 @@
 		{#if sessionCount > 0}
 			<div class="mt-6 text-center text-xs text-darker-subtitle">
 				{Math.round($displayTotal)} completed &middot; {Math.round($displayPct)}% accuracy
+			</div>
+		{/if}
+
+		<!-- Lingofable's permanent line. Never during an assignment; kept in place
+		     but unseen while the story card is up, so nothing below it moves. -->
+		{#if !lingofableDeclined && assignmentId === null && assignmentInfo === null}
+			<div class="lingofable-strip-slot mt-6" class:invisible={storyAd !== null}>
+				<LingofableStrip
+					level={currentLevel}
+					onOpen={openLingofableStrip}
+					onClose={closeLingofableStrip}
+				/>
 			</div>
 		{/if}
 
@@ -6852,7 +7119,7 @@
 					replaceState(cleanUrl.pathname + cleanUrl.search, {});
 					assignmentId = null;
 					assignmentInfo = null;
-					assignmentMistakes = [];
+					clearAssignmentMistakes();
 					if (aId) {
 						void activateAssignmentMistakeReview(aId);
 					}

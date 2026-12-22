@@ -20,10 +20,33 @@ export interface PageCache {
 	put(key: string, response: Response): Promise<void>;
 }
 
+// Query parameters that only tell analytics where a visit came from. The
+// server render never reads them (the client scripts read them from the
+// address bar), so a link carrying them shares the plain page's cache entry
+// instead of each campaign link missing on its own key.
+const TRACKING_PARAMS: ReadonlySet<string> = new Set([
+	'fbclid',
+	'gclid',
+	'gbraid',
+	'wbraid',
+	'msclkid',
+	'ref'
+]);
+
+function isTrackingParam(name: string): boolean {
+	const lower = name.toLowerCase();
+	return lower.startsWith('utm_') || TRACKING_PARAMS.has(lower);
+}
+
 /**
  * The cache key for a request that may share the logged-out page, or null if it
  * must be rendered for its sender. Any cookie opts out: it may carry a session
  * or a guest id, both of which change the render.
+ *
+ * The key is the origin and path alone. Tracking parameters are dropped from
+ * it; any other parameter (`assignment`, `deck`, `word`, `modal`, `storyad`,
+ * or one added later) may change what the page renders, so the request skips
+ * the cache altogether rather than guess.
  *
  * Reads the raw request URL, not `event.url`: SvelteKit strips `/__data.json`
  * from the latter, so a data request would look like the page and get its HTML.
@@ -32,7 +55,11 @@ export function anonPageKey(request: Request): string | null {
 	if (request.method !== 'GET') return null;
 	if (request.headers.has('cookie')) return null;
 	const url = new URL(request.url);
-	return CACHEABLE_PATHS.has(url.pathname) ? url.href : null;
+	if (!CACHEABLE_PATHS.has(url.pathname)) return null;
+	for (const name of url.searchParams.keys()) {
+		if (!isTrackingParam(name)) return null;
+	}
+	return url.origin + url.pathname;
 }
 
 /** The stored page ready to serve, or null on a miss. Cache failures count as misses. */

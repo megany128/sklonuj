@@ -5,8 +5,7 @@
 	import PronounTable from './PronounTable.svelte';
 	import CaseGuide from './CaseGuide.svelte';
 	import LookupSearch, { type LookupKind } from './LookupSearch.svelte';
-	import { loadDeclinableBank } from '$lib/engine/determiners';
-	import { stripDiacritics } from '$lib/utils/diacritics';
+	import { isDeclinableAdjectiveLemma } from './bank-lookup';
 	import type { AdjectiveGenderKey, Case } from '$lib/types';
 
 	type TabId = 'declension' | 'pronouns' | 'cases';
@@ -37,21 +36,12 @@
 		activeTab = initialTab;
 	});
 
-	// Build an adjective-lemma lookup (exact + diacritic-stripped) once so we can classify a
-	// given lemma as noun-or-adjective without running a full bank search.
-	const adjectiveLemmaLookup: Record<string, true> = {};
-	for (const a of loadDeclinableBank()) {
-		const lower = a.lemma.toLowerCase();
-		adjectiveLemmaLookup[lower] = true;
-		adjectiveLemmaLookup[stripDiacritics(lower)] = true;
-	}
-
+	// Classify a lemma as noun-or-adjective from the shared adjective-lemma
+	// lookup (exact + diacritic-stripped), built once for the whole page.
 	function classifyLemma(lemma: string): LookupKind {
-		const w = lemma.trim().toLowerCase();
+		const w = lemma.trim();
 		if (w === '') return 'noun';
-		if (adjectiveLemmaLookup[w] === true) return 'adjective';
-		if (adjectiveLemmaLookup[stripDiacritics(w)] === true) return 'adjective';
-		return 'noun';
+		return isDeclinableAdjectiveLemma(w) ? 'adjective' : 'noun';
 	}
 
 	// Unified Lookup tab state — single source of truth for which lemma + kind is shown.

@@ -11,6 +11,16 @@ import {
 	sanitizeCellSchedule,
 	truncateCellSchedule
 } from '$lib/engine/spacing';
+import {
+	isScoreEntry,
+	mergeScoreRecords,
+	mergeStreak,
+	parseDateOnly,
+	sessionBoundsViolation,
+	validateStreak,
+	type ScoresRecord,
+	type StreakPayload
+} from './sync-rules';
 
 type Level = 'A1' | 'A2' | 'B1' | 'B2';
 const VALID_LEVELS: ReadonlySet<string> = new Set<string>(['A1', 'A2', 'B1', 'B2']);
@@ -20,23 +30,6 @@ const MAX_REQUEST_BYTES = 256 * 1024; // 256KB
 
 function isValidLevel(value: unknown): value is Level {
 	return typeof value === 'string' && VALID_LEVELS.has(value);
-}
-
-function isValidCaseScore(value: unknown): value is { attempts: number; correct: number } {
-	if (!isRecord(value)) return false;
-	const attempts = value['attempts'];
-	const correct = value['correct'];
-	return (
-		typeof attempts === 'number' &&
-		typeof correct === 'number' &&
-		Number.isFinite(attempts) &&
-		Number.isFinite(correct) &&
-		attempts >= 0 &&
-		correct >= 0 &&
-		attempts <= 1_000_000 &&
-		correct <= 1_000_000 &&
-		correct <= attempts
-	);
 }
 
 function isValidSessionCaseScore(value: unknown): value is { attempted: number; correct: number } {
@@ -66,12 +59,10 @@ function isValidSessionCaseScoresRecord(
 	return true;
 }
 
-function isValidScoresRecord(
-	value: unknown
-): value is Record<string, { attempts: number; correct: number }> {
+function isValidScoresRecord(value: unknown): value is ScoresRecord {
 	if (!isRecord(value)) return false;
 	for (const key of Object.keys(value)) {
-		if (!isValidCaseScore(value[key])) return false;
+		if (!isScoreEntry(value[key])) return false;
 	}
 	return true;
 }
@@ -84,15 +75,14 @@ function isValidIsoDateString(value: unknown): value is string {
 }
 
 function isValidDateOnly(value: unknown): value is string {
-	if (typeof value !== 'string') return false;
-	return /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(new Date(value).getTime());
+	return typeof value === 'string' && !Number.isNaN(parseDateOnly(value));
 }
 
 interface ValidatedProgress {
 	level: Level;
-	caseScores: Record<string, { attempts: number; correct: number }>;
-	paradigmScores: Record<string, { attempts: number; correct: number }>;
-	lemmaScores: Record<string, { attempts: number; correct: number }>;
+	caseScores: ScoresRecord;
+	paradigmScores: ScoresRecord;
+	lemmaScores: ScoresRecord;
 	/** null when the client sent no schedule: leave the stored column untouched. */
 	cellSchedule: CellSchedule | null;
 	lastSession: string;
@@ -363,6 +353,139 @@ async function upsertSessions(
 	return null;
 }
 
+/** The later of two `last_session` timestamps; empty or unparsable ones lose. */
+function laterSession(stored: unknown, incoming: string): string {
+	if (typeof stored !== 'string' || stored === '') return incoming;
+	if (incoming === '') return stored;
+	const storedMs = Date.parse(stored);
+	const incomingMs = Date.parse(incoming);
+	if (Number.isNaN(storedMs)) return incoming;
+	return storedMs > incomingMs ? stored : incoming;
+}
+
+const PROGRESS_MERGE_COLUMNS =
+	'longest_answer_streak, last_session, case_scores, paradigm_scores, lemma_scores';
+const STREAK_MERGE_COLUMNS = 'current_streak, longest_streak, last_practice_date';
+
+interface ProgressOutcome {
+	/** A message for a 500, or null when everything that had to be stored was. */
+	error: string | null;
+	deckSaved: boolean;
+}
+
+/**
+ * Everything that lives on the user's `user_progress` row: scores, level and
+ * streaks (one read, one upsert), then the spacing schedule and deck totals,
+ * each merged by its own row-locking function.
+ *
+ * Nothing is written wholesale from the client. A tab that has been open
+ * since before another device practised sends stale totals, so every field
+ * is combined with the stored row: scores per key (more attempts wins), the
+ * streaks by MAX / latest practice date, `last_session` by the later time.
+ * The read and the upsert are two statements, so two syncs landing within
+ * the same few milliseconds can still interleave; what this closes is the
+ * minutes-to-days window of a stale tab.
+ */
+async function syncUserProgress(
+	supabase: App.Locals['supabase'],
+	userId: string,
+	progress: ValidatedProgress | null,
+	streak: StreakPayload | null,
+	deckProgress: ReturnType<typeof sanitizeDeckProgress>
+): Promise<ProgressOutcome> {
+	if (progress !== null || streak !== null) {
+		const columns = [
+			...(progress !== null ? [PROGRESS_MERGE_COLUMNS] : []),
+			...(streak !== null ? [STREAK_MERGE_COLUMNS] : [])
+		].join(', ');
+		const { data, error: existingError } = await supabase
+			.from('user_progress')
+			.select(columns)
+			.eq('user_id', userId)
+			.maybeSingle();
+		if (existingError) {
+			// Without the stored row the upsert could wind the account back;
+			// fail instead — the client retries on its next result.
+			return { error: 'Failed to read existing user progress', deckSaved: false };
+		}
+		const existing: unknown = data;
+		const stored = isRecord(existing) ? existing : null;
+
+		const row: Record<string, unknown> = {};
+		if (progress !== null) {
+			const storedLongest = stored?.['longest_answer_streak'];
+			row['level'] = progress.level;
+			row['case_scores'] = mergeScoreRecords(stored?.['case_scores'], progress.caseScores);
+			row['paradigm_scores'] = mergeScoreRecords(
+				stored?.['paradigm_scores'],
+				progress.paradigmScores
+			);
+			row['lemma_scores'] = mergeScoreRecords(stored?.['lemma_scores'], progress.lemmaScores);
+			row['last_session'] = laterSession(stored?.['last_session'], progress.lastSession);
+			row['longest_answer_streak'] =
+				typeof storedLongest === 'number' && storedLongest > progress.longestStreak
+					? storedLongest
+					: progress.longestStreak;
+		}
+		if (streak !== null) {
+			Object.assign(row, mergeStreak(stored, streak));
+		}
+
+		// A streak that changes nothing, sent on its own, needs no write.
+		if (Object.keys(row).length > 0) {
+			// The spacing schedule and the deck totals are deliberately not part
+			// of this upsert: each is merged into the stored row by its own
+			// function below, under a row lock, so two tabs or devices syncing
+			// at once can't overwrite each other's cells or decks.
+			const { error: updateError } = await supabase
+				.from('user_progress')
+				.upsert(
+					{ user_id: userId, ...row, updated_at: new Date().toISOString() },
+					{ onConflict: 'user_id' }
+				);
+			if (updateError) {
+				return { error: 'Failed to update user progress', deckSaved: false };
+			}
+		}
+	}
+
+	// Both functions need the row the upsert above creates on a first sync, so
+	// they run after it — but not after each other.
+	const cellSchedule = progress?.cellSchedule ?? null;
+	const hasDecks = Object.keys(deckProgress).length > 0;
+	const [cellResult, deckResult] = await Promise.all([
+		// Per cell the more recently attempted state wins (migration 039); a
+		// client that omits the field leaves the column alone. The function
+		// re-applies the skew and size guards against the database clock.
+		cellSchedule !== null
+			? supabase.rpc('merge_cell_schedule', {
+					p_incoming: cellSchedule,
+					p_limit: MAX_CELL_SCHEDULE_KEYS,
+					p_skew_ms: MAX_CELL_CLOCK_SKEW_MS
+				})
+			: null,
+		// Deck totals: merged per deck under a row lock (migration 041). They
+		// are a nicety, so nothing here fails the sync: a malformed payload was
+		// dropped by the sanitizer, and a database where the function isn't
+		// installed yet is skipped. The response says whether they were stored
+		// (`deckSaved`), because the client stops resending totals it believes
+		// the account already has.
+		hasDecks ? supabase.rpc('merge_deck_progress', { p_incoming: deckProgress }) : null
+	]);
+
+	let deckSaved = false;
+	if (deckResult !== null) {
+		deckSaved = !deckResult.error;
+		if (deckResult.error && !isMissingFunctionError(deckResult.error)) {
+			console.error('sync: failed to merge deck progress', deckResult.error);
+		}
+	}
+	if (cellResult !== null && cellResult.error) {
+		return { error: 'Failed to merge cell schedule', deckSaved };
+	}
+	return { error: null, deckSaved };
+}
+
 export const GET: RequestHandler = async ({ locals }) => {
 	const user = locals.user;
 	if (!user) {
@@ -422,115 +545,56 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ error: 'Request body must be a JSON object' }, { status: 400 });
 	}
 
-	const supabase = locals.supabase;
+	const now = new Date();
 
-	// Sync user progress
+	// --- Validate the whole payload before writing anything -----------------
+
+	let progress: ValidatedProgress | null = null;
 	if (body['progress'] !== undefined) {
 		const progressResult = validateProgress(body['progress']);
 		if (!progressResult.valid) {
 			return json({ error: progressResult.reason }, { status: 400 });
 		}
-
-		const {
-			level,
-			caseScores,
-			paradigmScores,
-			lemmaScores,
-			cellSchedule,
-			lastSession,
-			longestStreak
-		} = progressResult.data;
-
-		// Read the existing row so a stale client payload can't shrink the
-		// all-time longest streak (MAX).
-		const { data: existingProgress, error: existingError } = await supabase
-			.from('user_progress')
-			.select('longest_answer_streak')
-			.eq('user_id', user.id)
-			.maybeSingle();
-		if (existingError) {
-			// Without the stored row the upsert could shrink the streak; fail
-			// instead — the client retries on its next result.
-			return json({ error: 'Failed to read existing user progress' }, { status: 500 });
-		}
-
-		let mergedLongestStreak = longestStreak;
-		if (existingProgress) {
-			const existingValue = existingProgress.longest_answer_streak;
-			if (typeof existingValue === 'number' && existingValue > mergedLongestStreak) {
-				mergedLongestStreak = existingValue;
-			}
-		}
-
-		// The spacing schedule is deliberately not part of this upsert: it is
-		// merged per cell into the stored row by merge_cell_schedule below,
-		// under a row lock, so two tabs or devices syncing at once can't
-		// overwrite each other's cells.
-		const { error: updateError } = await supabase.from('user_progress').upsert(
-			{
-				user_id: user.id,
-				level,
-				case_scores: caseScores,
-				paradigm_scores: paradigmScores,
-				lemma_scores: lemmaScores,
-				last_session: lastSession,
-				longest_answer_streak: mergedLongestStreak,
-				updated_at: new Date().toISOString()
-			},
-			{ onConflict: 'user_id' }
-		);
-
-		if (updateError) {
-			return json({ error: 'Failed to update user progress' }, { status: 500 });
-		}
-
-		// Per cell the more recently attempted state wins (migration 039); a
-		// client that omits the field leaves the column alone. The function
-		// re-applies the skew and size guards against the database clock.
-		if (cellSchedule !== null) {
-			const { error: mergeError } = await supabase.rpc('merge_cell_schedule', {
-				p_incoming: cellSchedule,
-				p_limit: MAX_CELL_SCHEDULE_KEYS,
-				p_skew_ms: MAX_CELL_CLOCK_SKEW_MS
-			});
-			if (mergeError) {
-				return json({ error: 'Failed to merge cell schedule' }, { status: 500 });
-			}
-		}
+		progress = progressResult.data;
 	}
 
-	// Deck totals: merged per deck under a row lock (migration 041). They are
-	// a nicety, so nothing here fails the sync: a malformed payload is
-	// skipped, and so is a database where the function isn't installed yet.
-	// The response says whether they were stored (`deckSaved`), because the
-	// client stops resending totals it believes the account already has.
-	const deckProgress = sanitizeDeckProgress(body['deckProgress']);
-	let deckSaved = false;
-	if (Object.keys(deckProgress).length > 0) {
-		const { error: deckError } = await supabase.rpc('merge_deck_progress', {
-			p_incoming: deckProgress
-		});
-		deckSaved = !deckError;
-		if (deckError && !isMissingFunctionError(deckError)) {
-			console.error('sync: failed to merge deck progress', deckError);
+	// Day streak: optional, at the top level or inside `progress`. A client
+	// that omits it leaves the stored streak columns alone.
+	let streak: StreakPayload | null = null;
+	const rawProgress = body['progress'];
+	const rawStreak = body['streak'] ?? (isRecord(rawProgress) ? rawProgress['streak'] : undefined);
+	if (rawStreak !== undefined && rawStreak !== null) {
+		const streakResult = validateStreak(rawStreak, now);
+		if (!streakResult.valid) {
+			return json({ error: streakResult.reason }, { status: 400 });
 		}
+		streak = streakResult.data;
 	}
 
-	const userId = user.id;
+	// Sessions: today's running totals (`session`) and/or the practice a new
+	// account recorded as a guest before sign-up (`sessions`). A malformed
+	// entry fails the request; a well-formed one outside the bounds the guest
+	// leaderboard endpoint enforces (5,000 questions a day, a date near
+	// today) is left out instead, so that a device with a wrong clock still
+	// gets its progress saved. Both lists go through one upsert, which folds
+	// same-day entries together.
+	const sessionsToStore: ValidatedSession[] = [];
+	let sessionsSkipped = 0;
 
-	// Sync a single practice session
 	if (body['session'] !== undefined) {
 		const sessionResult = validateSession(body['session']);
 		if (!sessionResult.valid) {
 			return json({ error: sessionResult.reason }, { status: 400 });
 		}
-		const failure = await upsertSessions(supabase, userId, [sessionResult.data]);
-		if (failure) {
-			return json({ error: failure }, { status: 500 });
+		const violation = sessionBoundsViolation(sessionResult.data, now, false);
+		if (violation === null) {
+			sessionsToStore.push(sessionResult.data);
+		} else {
+			sessionsSkipped++;
+			console.warn(`sync: session for ${user.id} not stored: ${violation}`);
 		}
 	}
 
-	// Sync a batch of guest sessions captured before sign-up
 	if (body['sessions'] !== undefined) {
 		const rawSessions = body['sessions'];
 		if (!Array.isArray(rawSessions)) {
@@ -540,19 +604,35 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		if (rawSessions.length > 1000) {
 			return json({ error: 'sessions array too large (max 1000)' }, { status: 400 });
 		}
-		const validatedSessions: ValidatedSession[] = [];
 		for (let i = 0; i < rawSessions.length; i++) {
 			const sessionResult = validateSession(rawSessions[i]);
 			if (!sessionResult.valid) {
 				return json({ error: `sessions[${i}]: ${sessionResult.reason}` }, { status: 400 });
 			}
-			validatedSessions.push(sessionResult.data);
-		}
-		const failure = await upsertSessions(supabase, userId, validatedSessions);
-		if (failure) {
-			return json({ error: failure }, { status: 500 });
+			// Guest history is older than two days by nature, so only the
+			// daily ceiling and the ban on future dates apply to it.
+			if (sessionBoundsViolation(sessionResult.data, now, true) === null) {
+				sessionsToStore.push(sessionResult.data);
+			} else {
+				sessionsSkipped++;
+			}
 		}
 	}
 
-	return json({ ok: true, deckSaved });
+	const deckProgress = sanitizeDeckProgress(body['deckProgress']);
+
+	// --- Write. The user_progress row and the practice_sessions rows don't
+	// depend on each other, so the two run side by side. ----------------------
+
+	const [progressOutcome, sessionFailure] = await Promise.all([
+		syncUserProgress(locals.supabase, user.id, progress, streak, deckProgress),
+		upsertSessions(locals.supabase, user.id, sessionsToStore)
+	]);
+
+	const failure = progressOutcome.error ?? sessionFailure;
+	if (failure !== null) {
+		return json({ error: failure }, { status: 500 });
+	}
+
+	return json({ ok: true, deckSaved: progressOutcome.deckSaved, sessionsSkipped });
 };

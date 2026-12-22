@@ -24,6 +24,18 @@
 	import { onMount } from 'svelte';
 	import GuidedTour from '$lib/components/ui/GuidedTour.svelte';
 	import TeacherFeedback from '$lib/components/ui/TeacherFeedback.svelte';
+	import {
+		DUE_DATE_ISO_FIELD,
+		SERVER_TIME_ZONE,
+		calendarDayDiff,
+		formatDueDateNumeric,
+		formatDueDay,
+		formatDueTimeSuffix,
+		localInputToIso,
+		stampDueDateIso,
+		viewerTimeZone,
+		yearInZone
+	} from '../due-date';
 
 	const ALL_CASES: Case[] = ['nom', 'gen', 'dat', 'acc', 'voc', 'loc', 'ins'];
 
@@ -1071,6 +1083,9 @@
 
 	// Create assignment modal state
 	let modalDueDateValue = $state('');
+	// The instant the typed wall-clock time names in this browser's time zone,
+	// submitted alongside it so the server stores what the teacher meant.
+	let modalDueDateIso = $derived(localInputToIso(modalDueDateValue) ?? '');
 	let assignmentSubmitting = $state(false);
 	let assignmentError = $state<string | null>(null);
 	let casesError = $state<string | null>(null);
@@ -1227,18 +1242,13 @@
 
 	type DueUrgency = 'overdue' | 'soon' | 'later';
 
-	/** Format a time suffix like " at 3:00 PM" if the timestamp isn't midnight UTC. */
-	function formatTimeSuffix(date: Date): string {
-		if (date.getUTCHours() === 0 && date.getUTCMinutes() === 0) return '';
-		return (
-			' at ' +
-			date.toLocaleTimeString('en-US', {
-				timeZone: 'UTC',
-				hour: 'numeric',
-				minute: '2-digit'
-			})
-		);
-	}
+	// Due dates are shown on the viewer's own clock. The server cannot know the
+	// viewer's zone, so the first render uses UTC and this switches as soon as
+	// the page is running in the browser.
+	let timeZone = $state(SERVER_TIME_ZONE);
+	onMount(() => {
+		timeZone = viewerTimeZone();
+	});
 
 	function getDueInfo(
 		dateStr: string | null,
@@ -1247,13 +1257,12 @@
 		if (dateStr === null) return null;
 		const date = new Date(dateStr);
 		const now = new Date();
-		const formatted = date.toLocaleDateString('en-US', {
-			timeZone: 'UTC',
-			month: 'short',
-			day: 'numeric',
-			year: date.getUTCFullYear() !== now.getUTCFullYear() ? 'numeric' : undefined
-		});
-		const timeSuffix = formatTimeSuffix(date);
+		const formatted = formatDueDay(
+			date,
+			timeZone,
+			yearInZone(date, timeZone) !== yearInZone(now, timeZone)
+		);
+		const timeSuffix = formatDueTimeSuffix(date, timeZone);
 
 		// If completed, just show a muted "Due <date>" without urgency styling.
 		if (completed) {
@@ -1264,10 +1273,9 @@
 			};
 		}
 
-		const msPerDay = 24 * 60 * 60 * 1000;
-		const dueDay = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-		const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-		const daysDiff = Math.round((dueDay - today) / msPerDay);
+		// Calendar days on the viewer's clock, so "today" and "tomorrow" mean
+		// what the viewer means by them.
+		const daysDiff = calendarDayDiff(date, now, timeZone);
 
 		if (daysDiff < 0) {
 			return {
@@ -1390,7 +1398,7 @@
 					// Find matching assignment for due date
 					const matchingAssignment = assignments.find((a) => a.id === status.assignmentId);
 					const dueDate = matchingAssignment?.dueDate
-						? new Date(matchingAssignment.dueDate).toLocaleDateString('en-US', { timeZone: 'UTC' })
+						? formatDueDateNumeric(new Date(matchingAssignment.dueDate), timeZone)
 						: '';
 					// Only include case data on the first row per student to avoid repetition
 					rows.push([
@@ -3309,7 +3317,8 @@
 					method="POST"
 					action={resolve(`/classes/${classData.id}/assignments/new`)}
 					onsubmit={validateAssignmentForm}
-					use:enhance={() => {
+					use:enhance={({ formData }) => {
+						stampDueDateIso(formData);
 						assignmentSubmitting = true;
 						return async ({ result }) => {
 							assignmentSubmitting = false;
@@ -3519,6 +3528,7 @@
 								bind:value={modalDueDateValue}
 								class="w-full rounded-xl border border-card-stroke bg-card-bg px-3 py-2 text-sm text-text-default focus:border-emphasis focus:outline-none"
 							/>
+							<input type="hidden" name={DUE_DATE_ISO_FIELD} value={modalDueDateIso} />
 							{#if modalDueDateValue && new Date(modalDueDateValue) < new Date()}
 								<p class="mt-1 text-xs text-warning-text">
 									This due date is in the past. Students may see it as overdue.

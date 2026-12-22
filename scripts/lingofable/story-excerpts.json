@@ -1,0 +1,1308 @@
+{
+	"about": "Openings of 15 Czech stories on Lingofable (3 per level, A0 to B2), exported from Lingofable on 2026-12-14. Text and translations are copied from its database; lemmas come from its tagger (null for names). startMs/endMs are each sentence's place in the story's narration, for cutting a clip later. Copyright Lingofable, used with permission: not covered by this repository's licences (see DATA_SOURCES.md). src/lib/lingofable/stories.ts is written from this file.",
+	"stories": [
+		{
+			"id": "eae4399e-f68d-4bb8-b91e-8a97315312a0",
+			"url": "https://app.lingofable.com/story/eae4399e-f68d-4bb8-b91e-8a97315312a0",
+			"level": "A0",
+			"titleCs": "Jeden malý burčák pro Leoše",
+			"titleEn": "One Small Burčák for Leoš",
+			"genres": ["Daily Life"],
+			"readMinutes": 1,
+			"sentences": [
+				{
+					"text": "Zuzana má velkou láhev a jde do obchodu.",
+					"translation": "Zuzana has a big bottle and is going to the shop.",
+					"startMs": 0,
+					"endMs": 3980
+				},
+				{
+					"text": "Chce burčák.",
+					"translation": "She wants burčák.",
+					"startMs": 3980,
+					"endMs": 5500
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Zuzana",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "má",
+					"lemma": "mít"
+				},
+				{
+					"sentence": 0,
+					"form": "velkou",
+					"lemma": "velký"
+				},
+				{
+					"sentence": 0,
+					"form": "láhev",
+					"lemma": "láhev"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "jde",
+					"lemma": "jít"
+				},
+				{
+					"sentence": 0,
+					"form": "do",
+					"lemma": "do"
+				},
+				{
+					"sentence": 0,
+					"form": "obchodu.",
+					"lemma": "obchod"
+				},
+				{
+					"sentence": 1,
+					"form": "Chce",
+					"lemma": "chtít"
+				},
+				{
+					"sentence": 1,
+					"form": "burčák.",
+					"lemma": "burčák"
+				}
+			]
+		},
+		{
+			"id": "a8926b01-b5f2-4e4f-96c9-f8a2780a9586",
+			"url": "https://app.lingofable.com/story/a8926b01-b5f2-4e4f-96c9-f8a2780a9586",
+			"level": "A0",
+			"titleCs": "Pan Radovan je loutka",
+			"titleEn": "Pan Radovan Is a Puppet",
+			"genres": ["Fairy Tale"],
+			"readMinutes": 1,
+			"sentences": [
+				{
+					"text": "Simona je v práci.",
+					"translation": "Simona is at work.",
+					"startMs": 0,
+					"endMs": 2710
+				},
+				{
+					"text": "Dává starou loutku na stůl.",
+					"translation": "She's putting an old puppet on the table.",
+					"startMs": 2710,
+					"endMs": 5850
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Simona",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 0,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "práci.",
+					"lemma": "práce"
+				},
+				{
+					"sentence": 1,
+					"form": "Dává",
+					"lemma": "dávat"
+				},
+				{
+					"sentence": 1,
+					"form": "starou",
+					"lemma": "starý"
+				},
+				{
+					"sentence": 1,
+					"form": "loutku",
+					"lemma": "loutka"
+				},
+				{
+					"sentence": 1,
+					"form": "na",
+					"lemma": "na"
+				},
+				{
+					"sentence": 1,
+					"form": "stůl.",
+					"lemma": "stůl"
+				}
+			]
+		},
+		{
+			"id": "1834ab56-733a-40e7-b4ae-fa3dc8f0446e",
+			"url": "https://app.lingofable.com/story/1834ab56-733a-40e7-b4ae-fa3dc8f0446e",
+			"level": "A0",
+			"titleCs": "Telefon nemluví",
+			"titleEn": "The Phone Doesn't Speak",
+			"genres": ["Mystery"],
+			"readMinutes": 1,
+			"sentences": [
+				{
+					"text": "Pavlína pracuje v obchodě.",
+					"translation": "Pavlína works in a shop.",
+					"startMs": 0,
+					"endMs": 2810
+				},
+				{
+					"text": "Prodává chléb.",
+					"translation": "She sells bread.",
+					"startMs": 2810,
+					"endMs": 5020
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Pavlína",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "pracuje",
+					"lemma": "pracovat"
+				},
+				{
+					"sentence": 0,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "obchodě.",
+					"lemma": "obchod"
+				},
+				{
+					"sentence": 1,
+					"form": "Prodává",
+					"lemma": "prodávat"
+				},
+				{
+					"sentence": 1,
+					"form": "chléb.",
+					"lemma": "chléb"
+				}
+			]
+		},
+		{
+			"id": "5a9a7a06-d216-43c2-b391-7574fc963504",
+			"url": "https://app.lingofable.com/story/5a9a7a06-d216-43c2-b391-7574fc963504",
+			"level": "A1",
+			"titleCs": "Telefon zná jeho číslo",
+			"titleEn": "The Payphone Knows His Number",
+			"genres": ["Mystery"],
+			"readMinutes": 2,
+			"sentences": [
+				{
+					"text": "Marek jede autem a je moc unavený.",
+					"translation": "Marek is driving his car and he's very tired.",
+					"startMs": 0,
+					"endMs": 3990
+				},
+				{
+					"text": "Je v Austrálii, je horko a cesta je dlouhá.",
+					"translation": "He's in Australia, it's hot, and the road is long.",
+					"startMs": 3990,
+					"endMs": 8560
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Marek",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "jede",
+					"lemma": "jet"
+				},
+				{
+					"sentence": 0,
+					"form": "autem",
+					"lemma": "auto"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 0,
+					"form": "moc",
+					"lemma": "moc"
+				},
+				{
+					"sentence": 0,
+					"form": "unavený.",
+					"lemma": "unavený"
+				},
+				{
+					"sentence": 1,
+					"form": "Je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 1,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "Austrálii,",
+					"lemma": "Austrálie"
+				},
+				{
+					"sentence": 1,
+					"form": "je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 1,
+					"form": "horko",
+					"lemma": "horko"
+				},
+				{
+					"sentence": 1,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 1,
+					"form": "cesta",
+					"lemma": "cesta"
+				},
+				{
+					"sentence": 1,
+					"form": "je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 1,
+					"form": "dlouhá.",
+					"lemma": "dlouhý"
+				}
+			]
+		},
+		{
+			"id": "8d6630d1-17d0-4dff-8a1c-218f8b4dbca8",
+			"url": "https://app.lingofable.com/story/8d6630d1-17d0-4dff-8a1c-218f8b4dbca8",
+			"level": "A1",
+			"titleCs": "Bára a žena na lavičce",
+			"titleEn": "Bára and the Woman on the Bench",
+			"genres": ["Daily Life"],
+			"readMinutes": 2,
+			"sentences": [
+				{
+					"text": "Bára stojí u dveří a dívá se na Martina.",
+					"translation": "Bára is standing by the door, looking at Martin.",
+					"startMs": 0,
+					"endMs": 3390
+				},
+				{
+					"text": "Chce ven.",
+					"translation": "She wants to go outside.",
+					"startMs": 3390,
+					"endMs": 4940
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Bára",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "stojí",
+					"lemma": "stát"
+				},
+				{
+					"sentence": 0,
+					"form": "u",
+					"lemma": "u"
+				},
+				{
+					"sentence": 0,
+					"form": "dveří",
+					"lemma": "dveře"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "dívá",
+					"lemma": "dívat"
+				},
+				{
+					"sentence": 0,
+					"form": "se",
+					"lemma": "se"
+				},
+				{
+					"sentence": 0,
+					"form": "na",
+					"lemma": "na"
+				},
+				{
+					"sentence": 0,
+					"form": "Martina.",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "Chce",
+					"lemma": "chtít"
+				},
+				{
+					"sentence": 1,
+					"form": "ven.",
+					"lemma": "ven"
+				}
+			]
+		},
+		{
+			"id": "562bcb9b-ef68-4ae8-b10a-231ef8733f85",
+			"url": "https://app.lingofable.com/story/562bcb9b-ef68-4ae8-b10a-231ef8733f85",
+			"level": "A1",
+			"titleCs": "Kapitán z moře",
+			"titleEn": "The Captain from the Sea",
+			"genres": ["Fairy Tale"],
+			"readMinutes": 2,
+			"sentences": [
+				{
+					"text": "Maren bydlí v malém domě u moře.",
+					"translation": "Maren lives in a small house by the sea.",
+					"startMs": 0,
+					"endMs": 4170
+				},
+				{
+					"text": "Nemá peníze, ale moře dává dřevo.",
+					"translation": "She has no money, but the sea gives her wood.",
+					"startMs": 4170,
+					"endMs": 8790
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Maren",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "bydlí",
+					"lemma": "bydlet"
+				},
+				{
+					"sentence": 0,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "malém",
+					"lemma": "malý"
+				},
+				{
+					"sentence": 0,
+					"form": "domě",
+					"lemma": "dům"
+				},
+				{
+					"sentence": 0,
+					"form": "u",
+					"lemma": "u"
+				},
+				{
+					"sentence": 0,
+					"form": "moře.",
+					"lemma": "moře"
+				},
+				{
+					"sentence": 1,
+					"form": "Nemá",
+					"lemma": "mít"
+				},
+				{
+					"sentence": 1,
+					"form": "peníze,",
+					"lemma": "peníze"
+				},
+				{
+					"sentence": 1,
+					"form": "ale",
+					"lemma": "ale"
+				},
+				{
+					"sentence": 1,
+					"form": "moře",
+					"lemma": "moře"
+				},
+				{
+					"sentence": 1,
+					"form": "dává",
+					"lemma": "dávat"
+				},
+				{
+					"sentence": 1,
+					"form": "dřevo.",
+					"lemma": "dřevo"
+				}
+			]
+		},
+		{
+			"id": "666c8d02-f03c-4539-8fdd-64e4a8be81f8",
+			"url": "https://app.lingofable.com/story/666c8d02-f03c-4539-8fdd-64e4a8be81f8",
+			"level": "A2",
+			"titleCs": "Medaile, která chytila slunce",
+			"titleEn": "The Medal That Caught the Sun",
+			"genres": ["Adventure"],
+			"readMinutes": 3,
+			"sentences": [
+				{
+					"text": "Prach, tma a pavouci.",
+					"translation": "Dust, darkness and spiders.",
+					"startMs": 0,
+					"endMs": 4120
+				},
+				{
+					"text": "Markéta si svítila mobilem na cestu mezi starými skříněmi.",
+					"translation": "Markéta was using her phone as a light to find her way between the old wardrobes.",
+					"startMs": 4120,
+					"endMs": 9190
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Prach,",
+					"lemma": "prach"
+				},
+				{
+					"sentence": 0,
+					"form": "tma",
+					"lemma": "tma"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "pavouci.",
+					"lemma": "pavouk"
+				},
+				{
+					"sentence": 1,
+					"form": "Markéta",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "si",
+					"lemma": "se"
+				},
+				{
+					"sentence": 1,
+					"form": "svítila",
+					"lemma": "svítit"
+				},
+				{
+					"sentence": 1,
+					"form": "mobilem",
+					"lemma": "mobil"
+				},
+				{
+					"sentence": 1,
+					"form": "na",
+					"lemma": "na"
+				},
+				{
+					"sentence": 1,
+					"form": "cestu",
+					"lemma": "cesta"
+				},
+				{
+					"sentence": 1,
+					"form": "mezi",
+					"lemma": "mezi"
+				},
+				{
+					"sentence": 1,
+					"form": "starými",
+					"lemma": "starý"
+				},
+				{
+					"sentence": 1,
+					"form": "skříněmi.",
+					"lemma": "skříň"
+				}
+			]
+		},
+		{
+			"id": "92aab38a-c5db-4a1c-9cfe-799606464515",
+			"url": "https://app.lingofable.com/story/92aab38a-c5db-4a1c-9cfe-799606464515",
+			"level": "A2",
+			"titleCs": "Co spadlo za noční stolek",
+			"titleEn": "What Fell Behind the Nightstand",
+			"genres": ["Coming of Age"],
+			"readMinutes": 2,
+			"sentences": [
+				{
+					"text": "Johaně je dvacet let.",
+					"translation": "Johana is twenty years old.",
+					"startMs": 0,
+					"endMs": 2570
+				},
+				{
+					"text": "Toto léto pracuje v malém hotelu u jezera Bled ve Slovinsku.",
+					"translation": "This summer she's working in a small hotel by Lake Bled in Slovenia.",
+					"startMs": 2570,
+					"endMs": 7160
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Johaně",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "je",
+					"lemma": "být"
+				},
+				{
+					"sentence": 0,
+					"form": "dvacet",
+					"lemma": "dvacet"
+				},
+				{
+					"sentence": 0,
+					"form": "let.",
+					"lemma": "rok"
+				},
+				{
+					"sentence": 1,
+					"form": "Toto",
+					"lemma": "tento"
+				},
+				{
+					"sentence": 1,
+					"form": "léto",
+					"lemma": "léto"
+				},
+				{
+					"sentence": 1,
+					"form": "pracuje",
+					"lemma": "pracovat"
+				},
+				{
+					"sentence": 1,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "malém",
+					"lemma": "malý"
+				},
+				{
+					"sentence": 1,
+					"form": "hotelu",
+					"lemma": "hotel"
+				},
+				{
+					"sentence": 1,
+					"form": "u",
+					"lemma": "u"
+				},
+				{
+					"sentence": 1,
+					"form": "jezera",
+					"lemma": "jezero"
+				},
+				{
+					"sentence": 1,
+					"form": "Bled",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "ve",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "Slovinsku.",
+					"lemma": null
+				}
+			]
+		},
+		{
+			"id": "50f918c5-7892-47ce-a85b-d8490d5486f6",
+			"url": "https://app.lingofable.com/story/50f918c5-7892-47ce-a85b-d8490d5486f6",
+			"level": "A2",
+			"titleCs": "Úsměv v učebnici biologie",
+			"titleEn": "The Smile Inside the Biology Textbook",
+			"genres": ["Romance"],
+			"readMinutes": 2,
+			"sentences": [
+				{
+					"text": "Filip jede v úterý ráno tramvají do práce.",
+					"translation": "On Tuesday morning, Filip takes the tram to work.",
+					"startMs": 0,
+					"endMs": 4030
+				},
+				{
+					"text": "Pracuje v malém knihkupectví v centru Brna.",
+					"translation": "He works in a small bookshop in the center of Brno.",
+					"startMs": 4030,
+					"endMs": 8170
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Filip",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "jede",
+					"lemma": "jet"
+				},
+				{
+					"sentence": 0,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "úterý",
+					"lemma": "úterý"
+				},
+				{
+					"sentence": 0,
+					"form": "ráno",
+					"lemma": "ráno"
+				},
+				{
+					"sentence": 0,
+					"form": "tramvají",
+					"lemma": "tramvaj"
+				},
+				{
+					"sentence": 0,
+					"form": "do",
+					"lemma": "do"
+				},
+				{
+					"sentence": 0,
+					"form": "práce.",
+					"lemma": "práce"
+				},
+				{
+					"sentence": 1,
+					"form": "Pracuje",
+					"lemma": "pracovat"
+				},
+				{
+					"sentence": 1,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "malém",
+					"lemma": "malý"
+				},
+				{
+					"sentence": 1,
+					"form": "knihkupectví",
+					"lemma": "knihkupectví"
+				},
+				{
+					"sentence": 1,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "centru",
+					"lemma": "centrum"
+				},
+				{
+					"sentence": 1,
+					"form": "Brna.",
+					"lemma": "Brno"
+				}
+			]
+		},
+		{
+			"id": "f47452c0-bca3-4af7-b831-0e7e7117941f",
+			"url": "https://app.lingofable.com/story/f47452c0-bca3-4af7-b831-0e7e7117941f",
+			"level": "B1",
+			"titleCs": "Sloka, kterou Filip nenapsal",
+			"titleEn": "The Verse Filip Never Wrote",
+			"genres": ["Horror"],
+			"readMinutes": 3,
+			"sentences": [
+				{
+					"text": "Voda ve sklepě sahala Filipovi ke kolenům.",
+					"translation": "The water in the cellar was up to Filip's knees.",
+					"startMs": 0,
+					"endMs": 3460
+				},
+				{
+					"text": "Byl listopad a v Benátkách zase stoupal příliv.",
+					"translation": "It was November, and the tide was rising in Venice again.",
+					"startMs": 3460,
+					"endMs": 7180
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Voda",
+					"lemma": "voda"
+				},
+				{
+					"sentence": 0,
+					"form": "ve",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "sklepě",
+					"lemma": "sklep"
+				},
+				{
+					"sentence": 0,
+					"form": "sahala",
+					"lemma": "sahat"
+				},
+				{
+					"sentence": 0,
+					"form": "Filipovi",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "ke",
+					"lemma": "k"
+				},
+				{
+					"sentence": 0,
+					"form": "kolenům.",
+					"lemma": "koleno"
+				},
+				{
+					"sentence": 1,
+					"form": "Byl",
+					"lemma": "být"
+				},
+				{
+					"sentence": 1,
+					"form": "listopad",
+					"lemma": "listopad"
+				},
+				{
+					"sentence": 1,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 1,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 1,
+					"form": "Benátkách",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "zase",
+					"lemma": "zase"
+				},
+				{
+					"sentence": 1,
+					"form": "stoupal",
+					"lemma": "stoupat"
+				},
+				{
+					"sentence": 1,
+					"form": "příliv.",
+					"lemma": "příliv"
+				}
+			]
+		},
+		{
+			"id": "3ae0cb7c-6913-4d44-a7e5-20afaef239a4",
+			"url": "https://app.lingofable.com/story/3ae0cb7c-6913-4d44-a7e5-20afaef239a4",
+			"level": "B1",
+			"titleCs": "Klapání za závěsem",
+			"titleEn": "The Clatter Behind the Curtain",
+			"genres": ["Historical Fiction"],
+			"readMinutes": 3,
+			"sentences": [
+				{
+					"text": "Krabice z Vídně byla těžká a krásně voněla olejem.",
+					"translation": "The box from Vienna was heavy and smelled wonderfully of oil.",
+					"startMs": 0,
+					"endMs": 5170
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Krabice",
+					"lemma": "krabice"
+				},
+				{
+					"sentence": 0,
+					"form": "z",
+					"lemma": "z"
+				},
+				{
+					"sentence": 0,
+					"form": "Vídně",
+					"lemma": "Vídeň"
+				},
+				{
+					"sentence": 0,
+					"form": "byla",
+					"lemma": "být"
+				},
+				{
+					"sentence": 0,
+					"form": "těžká",
+					"lemma": "těžký"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "krásně",
+					"lemma": "krásně"
+				},
+				{
+					"sentence": 0,
+					"form": "voněla",
+					"lemma": "vonět"
+				},
+				{
+					"sentence": 0,
+					"form": "olejem.",
+					"lemma": "olej"
+				}
+			]
+		},
+		{
+			"id": "c7d4a9bb-795c-4c35-82b5-0db00d8e1d18",
+			"url": "https://app.lingofable.com/story/c7d4a9bb-795c-4c35-82b5-0db00d8e1d18",
+			"level": "B1",
+			"titleCs": "Teplo ho vezme",
+			"titleEn": "The Warmth Will Take Him",
+			"genres": ["Fairy Tale"],
+			"readMinutes": 3,
+			"sentences": [
+				{
+					"text": "Královna Alena vlastníma rukama zhasla poslední svíčku v paláci.",
+					"translation": "Queen Alena put out the last candle in the palace with her own hands.",
+					"startMs": 0,
+					"endMs": 5970
+				},
+				{
+					"text": "„Žádný oheň,“ řekla svým lidem.",
+					"translation": "\"No fire,\" she told her people.",
+					"startMs": 5970,
+					"endMs": 8720
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Královna",
+					"lemma": "královna"
+				},
+				{
+					"sentence": 0,
+					"form": "Alena",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "vlastníma",
+					"lemma": "vlastní"
+				},
+				{
+					"sentence": 0,
+					"form": "rukama",
+					"lemma": "ruka"
+				},
+				{
+					"sentence": 0,
+					"form": "zhasla",
+					"lemma": "zhasnout"
+				},
+				{
+					"sentence": 0,
+					"form": "poslední",
+					"lemma": "poslední"
+				},
+				{
+					"sentence": 0,
+					"form": "svíčku",
+					"lemma": "svíčka"
+				},
+				{
+					"sentence": 0,
+					"form": "v",
+					"lemma": "v"
+				},
+				{
+					"sentence": 0,
+					"form": "paláci.",
+					"lemma": "palác"
+				},
+				{
+					"sentence": 1,
+					"form": "„Žádný",
+					"lemma": "žádný"
+				},
+				{
+					"sentence": 1,
+					"form": "oheň,“",
+					"lemma": "oheň"
+				},
+				{
+					"sentence": 1,
+					"form": "řekla",
+					"lemma": "říct"
+				},
+				{
+					"sentence": 1,
+					"form": "svým",
+					"lemma": "svůj"
+				},
+				{
+					"sentence": 1,
+					"form": "lidem.",
+					"lemma": "člověk"
+				}
+			]
+		},
+		{
+			"id": "84c0cd9a-3c8d-4bfe-b3a4-623974d4c38f",
+			"url": "https://app.lingofable.com/story/84c0cd9a-3c8d-4bfe-b3a4-623974d4c38f",
+			"level": "B2",
+			"titleCs": "Odpolední světlo dle fotodokumentace",
+			"titleEn": "Afternoon Light, As Documented",
+			"genres": ["Cerebral"],
+			"readMinutes": 4,
+			"sentences": [
+				{
+					"text": "Pan Hrubý přiložil papírovou fotografii k oknu obývacího pokoje a přimhouřil oči.",
+					"translation": "Mr. Hrubý held the paper photograph up to the living room window and narrowed his eyes.",
+					"startMs": 0,
+					"endMs": 6980
+				},
+				{
+					"text": "„Tady něco nesedí.“",
+					"translation": "\"Something's not right here.\"",
+					"startMs": 6980,
+					"endMs": 9080
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Pan",
+					"lemma": "pan"
+				},
+				{
+					"sentence": 0,
+					"form": "Hrubý",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "přiložil",
+					"lemma": "přiložit"
+				},
+				{
+					"sentence": 0,
+					"form": "papírovou",
+					"lemma": "papírový"
+				},
+				{
+					"sentence": 0,
+					"form": "fotografii",
+					"lemma": "fotografie"
+				},
+				{
+					"sentence": 0,
+					"form": "k",
+					"lemma": "k"
+				},
+				{
+					"sentence": 0,
+					"form": "oknu",
+					"lemma": "okno"
+				},
+				{
+					"sentence": 0,
+					"form": "obývacího",
+					"lemma": "obývací"
+				},
+				{
+					"sentence": 0,
+					"form": "pokoje",
+					"lemma": "pokoj"
+				},
+				{
+					"sentence": 0,
+					"form": "a",
+					"lemma": "a"
+				},
+				{
+					"sentence": 0,
+					"form": "přimhouřil",
+					"lemma": "přimhouřit"
+				},
+				{
+					"sentence": 0,
+					"form": "oči.",
+					"lemma": "oko"
+				},
+				{
+					"sentence": 1,
+					"form": "„Tady",
+					"lemma": "tady"
+				},
+				{
+					"sentence": 1,
+					"form": "něco",
+					"lemma": "něco"
+				},
+				{
+					"sentence": 1,
+					"form": "nesedí.“",
+					"lemma": "sedět"
+				}
+			]
+		},
+		{
+			"id": "875b767d-0f71-4f8e-bf49-a34c7ee19776",
+			"url": "https://app.lingofable.com/story/875b767d-0f71-4f8e-bf49-a34c7ee19776",
+			"level": "B2",
+			"titleCs": "Těžká saka z Bukoviny",
+			"titleEn": "The Heavy Jackets of Bukovina",
+			"genres": ["Mystery"],
+			"readMinutes": 5,
+			"sentences": [
+				{
+					"text": "Plechová krabice se známkami od šatny páchla starým železem.",
+					"translation": "The metal box of coat check tokens smelled of old iron.",
+					"startMs": 0,
+					"endMs": 4380
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Plechová",
+					"lemma": "plechový"
+				},
+				{
+					"sentence": 0,
+					"form": "krabice",
+					"lemma": "krabice"
+				},
+				{
+					"sentence": 0,
+					"form": "se",
+					"lemma": "s"
+				},
+				{
+					"sentence": 0,
+					"form": "známkami",
+					"lemma": "známka"
+				},
+				{
+					"sentence": 0,
+					"form": "od",
+					"lemma": "od"
+				},
+				{
+					"sentence": 0,
+					"form": "šatny",
+					"lemma": "šatna"
+				},
+				{
+					"sentence": 0,
+					"form": "páchla",
+					"lemma": "páchnout"
+				},
+				{
+					"sentence": 0,
+					"form": "starým",
+					"lemma": "starý"
+				},
+				{
+					"sentence": 0,
+					"form": "železem.",
+					"lemma": "železo"
+				}
+			]
+		},
+		{
+			"id": "9c7009c0-0aa6-40ee-91d2-4986ea224f59",
+			"url": "https://app.lingofable.com/story/9c7009c0-0aa6-40ee-91d2-4986ea224f59",
+			"level": "B2",
+			"titleCs": "Červený vosk, římský inkoust",
+			"titleEn": "Red Wax, Roman Ink",
+			"genres": ["Sci-fi"],
+			"readMinutes": 4,
+			"sentences": [
+				{
+					"text": "Zaostřovací kroužek byl zapečetěný proužkem červeného vosku.",
+					"translation": "The focusing ring was sealed with a strip of red wax.",
+					"startMs": 0,
+					"endMs": 5570
+				},
+				{
+					"text": "Sára Kratochvílová ho zlomila nehtem dřív, než si to stačila rozmyslet.",
+					"translation": "Sára Kratochvílová broke it with her fingernail before she could change her mind.",
+					"startMs": 5570,
+					"endMs": 11130
+				}
+			],
+			"words": [
+				{
+					"sentence": 0,
+					"form": "Zaostřovací",
+					"lemma": null
+				},
+				{
+					"sentence": 0,
+					"form": "kroužek",
+					"lemma": "kroužek"
+				},
+				{
+					"sentence": 0,
+					"form": "byl",
+					"lemma": "být"
+				},
+				{
+					"sentence": 0,
+					"form": "zapečetěný",
+					"lemma": "zapečetěný"
+				},
+				{
+					"sentence": 0,
+					"form": "proužkem",
+					"lemma": "proužek"
+				},
+				{
+					"sentence": 0,
+					"form": "červeného",
+					"lemma": "červený"
+				},
+				{
+					"sentence": 0,
+					"form": "vosku.",
+					"lemma": "vosk"
+				},
+				{
+					"sentence": 1,
+					"form": "Sára",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "Kratochvílová",
+					"lemma": null
+				},
+				{
+					"sentence": 1,
+					"form": "ho",
+					"lemma": "on"
+				},
+				{
+					"sentence": 1,
+					"form": "zlomila",
+					"lemma": "zlomit"
+				},
+				{
+					"sentence": 1,
+					"form": "nehtem",
+					"lemma": "nehet"
+				},
+				{
+					"sentence": 1,
+					"form": "dřív,",
+					"lemma": "brzy"
+				},
+				{
+					"sentence": 1,
+					"form": "než",
+					"lemma": "než"
+				},
+				{
+					"sentence": 1,
+					"form": "si",
+					"lemma": "se"
+				},
+				{
+					"sentence": 1,
+					"form": "to",
+					"lemma": "ten"
+				},
+				{
+					"sentence": 1,
+					"form": "stačila",
+					"lemma": "stačit"
+				},
+				{
+					"sentence": 1,
+					"form": "rozmyslet.",
+					"lemma": "rozmyslet"
+				}
+			]
+		}
+	]
+}

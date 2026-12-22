@@ -7,6 +7,7 @@
  * To announce something, replace `ANNOUNCEMENT` with a new one under a new
  * `id`; a learner who dismissed the last one still sees the next.
  */
+import { toLocalDateStr } from '../utils/dates.ts';
 
 export interface Announcement {
 	/** Stable key for dismissal and analytics. Change it for every new announcement. */
@@ -56,19 +57,14 @@ export function dismissAnnouncement(id: string): void {
 	}
 }
 
-/** Today as YYYY-MM-DD in local time, to compare with `until`. */
-function localDate(now: Date): string {
-	const pad = (n: number) => String(n).padStart(2, '0');
-	return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
 /** The announcement to show now, or null when there is none, it has run out, or it was dismissed. */
 export function activeAnnouncement(
 	announcement: Announcement | null = ANNOUNCEMENT,
 	now: Date = new Date()
 ): Announcement | null {
 	if (announcement === null) return null;
-	if (localDate(now) > announcement.until) return null;
+	// Local calendar day: `until` is a wall-calendar date.
+	if (toLocalDateStr(now) > announcement.until) return null;
 	if (isAnnouncementDismissed(announcement.id)) return null;
 	return announcement;
 }

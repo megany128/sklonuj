@@ -8,15 +8,20 @@ Prague Dependency Treebank project. Translations are sourced from Wiktionary
 via kaikki.org and can be manually overridden in starter_nouns_meta.csv.
 
 Usage:
-    python3 scripts/build_word_bank_morphodita.py            # full rebuild
-    python3 scripts/build_word_bank_morphodita.py --merge    # add new lemmas only
-    python3 scripts/build_word_bank_morphodita.py --merge --only "a,b,c"
+    python3 scripts/build_word_bank_morphodita.py --merge --only "a,b,c"   # the normal way
+    python3 scripts/build_word_bank_morphodita.py --merge                  # every lemma not in the bank yet
+    python3 scripts/build_word_bank_morphodita.py --full-rebuild           # destructive, see below
 
 Modes:
-    full    Rebuild every lemma in starter_lemmas.txt from MorphoDiTa. The
-            ``irregular`` flag comes from form_overrides.json; older entries
-            that only carry it in the JSON keep it from the previous
-            word_bank.json so a rebuild doesn't drop them.
+    --full-rebuild
+            Rebuild every lemma in starter_lemmas.txt from MorphoDiTa and
+            REPLACE word_bank.json with the result. This throws away every
+            noun that is in the JSON but not in the lemma list, and every
+            hand-audited category, difficulty and paradigm the meta CSV does
+            not mirror (hundreds of nouns), so the script refuses to do it
+            unless this flag is given. The ``irregular`` flag comes from
+            form_overrides.json; older entries that only carry it in the JSON
+            keep it from the previous word_bank.json.
     --merge Keep the existing word_bank.json untouched and append only the
             lemmas from starter_lemmas.txt that aren't in it yet. Use this
             when adding vocabulary — the JSON has hand-audited categories and
@@ -36,12 +41,18 @@ Per-lemma metadata columns in starter_nouns_meta.csv:
     ``note`` becomes ``declensionNote`` — a short learner-facing remark shown
     with the paradigm notes (e.g. diminutive fleeting-vowel warnings).
 
-Outputs:
-    - scripts/starter_nouns.csv         (updated CSV with MorphoDiTa forms)
+Output:
     - src/lib/data/word_bank.json       (final JSON for the app)
 
+Exit status is non-zero when any requested lemma was skipped because
+MorphoDiTa returned no usable noun forms (the rest are still written).
+
+Grammatical animacy exists only for masculine nouns, so ``animate`` is always
+false for feminine and neuter nouns, whatever MorphoDiTa or an override says.
+
 Requirements:
-    - Internet connection (calls MorphoDiTa REST API + kaikki.org)
+    - Internet connection (MorphoDiTa REST API; kaikki.org only when a
+      requested lemma has no translation in the meta CSV or the bank)
     - Python 3.8+
 """
 
@@ -58,11 +69,12 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from paradigm_detect import detect_paradigm
+
 SCRIPT_DIR = Path(__file__).parent
 META_CSV_PATH = SCRIPT_DIR / "starter_nouns_meta.csv"
 FORM_OVERRIDES_PATH = SCRIPT_DIR / "form_overrides.json"
 LEMMAS_PATH = SCRIPT_DIR / "starter_lemmas.txt"
-OUTPUT_CSV_PATH = SCRIPT_DIR / "starter_nouns.csv"
 OUTPUT_JSON_PATH = SCRIPT_DIR.parent / "src" / "lib" / "data" / "word_bank.json"
 
 # --- MorphoDiTa API ---
@@ -82,74 +94,6 @@ KAIKKI_GZ_URL = (
 # Position 14: Variant (- = standard, digits = colloquial/archaic)
 
 GENDER_MAP = {"M": ("m", True), "I": ("m", False), "F": ("f", False), "N": ("n", False)}
-
-SOFT_CONSONANTS = set("žšščřťďňjc")
-
-PARADIGM_RULES = {
-    ("n", False, "í"): "stavení",
-    ("n", False, "o"): "město",
-    ("n", False, "e"): "moře",
-    ("n", False, "ě"): "moře",
-    ("f", False, "a"): "žena",
-    ("f", False, "e"): "růže",
-    ("f", False, "ě"): "růže",
-}
-
-
-def detect_paradigm(
-    lemma: str,
-    gender: str,
-    animate: bool,
-    sg: list[str] | None = None,
-    pl: list[str] | None = None,
-) -> str:
-    """Detect the paradigm from gender, animacy, word ending, and optional forms."""
-    lower = lemma.lower()
-    last = lower[-1] if lower else ""
-
-    # T-stem neuter detection: if neuter ending in -e/-ě, check genitive sg for -ete/-ěte
-    if gender == "n" and last in ("e", "ě") and sg is not None and len(sg) > 1:
-        gen_sg = sg[1].lower() if sg[1] else ""
-        if gen_sg.endswith("ete") or gen_sg.endswith("ěte"):
-            return "kuře"
-
-    # Check explicit rules first
-    key = (gender, animate, last)
-    if key in PARADIGM_RULES:
-        return PARADIGM_RULES[key]
-
-    if gender == "n":
-        return "město"
-
-    if gender == "f":
-        # Consonant-ending feminine
-        return "kost"
-
-    if gender == "m":
-        if last == "a":
-            return "předseda"
-        is_soft = last in SOFT_CONSONANTS
-        # Soft vs hard detection using instrumental sg when available
-        if sg is not None and len(sg) > 6:
-            ins_sg = sg[6].lower() if sg[6] else ""
-            if ins_sg.endswith("ěm"):
-                is_soft = True
-        if animate:
-            return "muž" if is_soft else "pán"
-        else:
-            return "stroj" if is_soft else "hrad"
-
-    # Fallback: guess from ending
-    if last == "a":
-        return "žena"
-    if last == "o":
-        return "město"
-    if last in ("e", "ě"):
-        return "růže"
-    if last == "í":
-        return "stavení"
-    return "hrad"
-
 
 def load_lemmas(path: Path) -> list[str]:
     """Load lemmas from starter_lemmas.txt, ignoring comments and blanks."""
@@ -508,19 +452,6 @@ def fetch_wiktionary_translations(lemmas: set[str]) -> dict[str, str]:
 
 SG_COLS = ["sg_nom", "sg_gen", "sg_dat", "sg_acc", "sg_voc", "sg_loc", "sg_ins"]
 PL_COLS = ["pl_nom", "pl_gen", "pl_dat", "pl_acc", "pl_voc", "pl_loc", "pl_ins"]
-CSV_FIELDS = [
-    "lemma",
-    "translation",
-    "gender",
-    "animate",
-    "paradigm",
-    "difficulty",
-    "categories",
-    *SG_COLS,
-    *PL_COLS,
-]
-
-
 CROSS_REF_PATTERN = re.compile(
     r"^(genitive|dative|plural|diminutive|augmentative|vocative|"
     r"instrumental|locative|accusative|prepositional)\s+of\b",
@@ -614,6 +545,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="keep existing word_bank.json entries; only add lemmas not in it yet",
     )
     parser.add_argument(
+        "--full-rebuild",
+        action="store_true",
+        help="rebuild the whole bank from starter_lemmas.txt + the meta CSV, replacing "
+        "word_bank.json (destructive: drops nouns and hand-audited metadata that "
+        "only exist in the JSON)",
+    )
+    parser.add_argument(
         "--only",
         default="",
         help="comma-separated lemmas to (re)build; others are left as they are",
@@ -634,6 +572,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.merge and args.full_rebuild:
+        print("ERROR: --merge and --full-rebuild are opposites; pick one", file=sys.stderr)
+        return 2
+    if not args.merge and not args.full_rebuild:
+        print(
+            "ERROR: refusing to rebuild the whole word bank.\n"
+            "\n"
+            "Without --merge this script regenerates word_bank.json from\n"
+            "starter_lemmas.txt and starter_nouns_meta.csv alone. The JSON holds nouns\n"
+            "that are not in the lemma list and hand-audited categories, difficulty and\n"
+            "paradigms that the meta CSV does not mirror, so a full rebuild would drop\n"
+            "hundreds of nouns and change the categories of over a thousand.\n"
+            "\n"
+            "To add or rebuild specific nouns, run:\n"
+            '    python3 scripts/build_word_bank_morphodita.py --merge --only "a,b"\n'
+            "\n"
+            "If you really mean to replace the whole bank, pass --full-rebuild.",
+            file=sys.stderr,
+        )
+        return 2
     print("=== Building word bank (MorphoDiTa + Wiktionary) ===", file=sys.stderr)
 
     # 1. Load lemma list
@@ -729,8 +687,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"  Got forms for {len(morpho_forms)} lemmas", file=sys.stderr)
 
     # 4. Fetch translations from Wiktionary (for lemmas without manual translations)
+    # The download is ~20 MB, so skip it when the meta CSV or the existing
+    # bank entry already supplies every requested lemma's translation.
     lemmas_needing_translation = {
-        l for l in lemmas if l not in meta or not meta[l].get("translation")
+        l
+        for l in lemmas
+        if not (meta.get(l) or {}).get("translation")
+        and not (previous_by_lemma.get(l) or {}).get("translation")
     }
     if lemmas_needing_translation:
         print(
@@ -791,6 +754,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             gender = str(overrides["gender"])
         if "animate" in overrides:
             animate = bool(overrides["animate"])
+        # Grammatical animacy only exists for masculine nouns. A feminine or
+        # neuter noun flagged animate would be offered for vocative questions
+        # whatever it means (the app treats ``animate`` as "can be addressed").
+        if gender != "m":
+            if animate:
+                print(
+                    f"  NOTE: '{lemma}' is {gender}, so animate is forced to false",
+                    file=sys.stderr,
+                )
+            animate = False
 
         # Prune specific variant-form entries that MorphoDiTa generates
         # incorrectly for this lemma (e.g. animate-style plural on an inanimate
@@ -930,7 +903,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 file=sys.stderr,
             )
 
-    # 6. Write JSON (same format as csv_to_json.py output)
+    # 6. Write JSON
     json_words = []
     for w in words:
         entry: dict = {
@@ -1012,48 +985,39 @@ def main(argv: Optional[list[str]] = None) -> int:
         json.dump(json_words, f, ensure_ascii=False, indent="\t")
         f.write("\n")
 
-    # 7. Write the flat CSV mirror of the *whole* bank (in merge mode most
-    # rows come from the kept JSON entries, not from this run).
-    OUTPUT_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(OUTPUT_CSV_PATH, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        for e in json_words:
-            writer.writerow(
-                {
-                    "lemma": e["lemma"],
-                    "translation": e["translation"],
-                    "gender": e["gender"],
-                    "animate": str(e["animate"]).lower(),
-                    "paradigm": e["paradigm"],
-                    "difficulty": e["difficulty"],
-                    "categories": ",".join(e["categories"]),
-                    **dict(zip(SG_COLS, e["forms"]["sg"])),
-                    **dict(zip(PL_COLS, e["forms"]["pl"])),
-                }
-            )
-
-    # 8. Diff with previous version
+    # 7. Diff with previous version
     _diff_word_banks(previous_json_words, json_words)
 
-    # 9. Summary
+    # 8. Summary
     print(f"\n{'=' * 60}", file=sys.stderr)
     print("SUMMARY", file=sys.stderr)
     print(f"{'=' * 60}", file=sys.stderr)
     print(f"Total words:         {len(words)}", file=sys.stderr)
     print(f"Missing forms:       {len(missing_forms)}", file=sys.stderr)
     print(f"Missing translations: {len(missing_translations)}", file=sys.stderr)
-    print(f"CSV output:          {OUTPUT_CSV_PATH}", file=sys.stderr)
     print(f"JSON output:         {OUTPUT_JSON_PATH}", file=sys.stderr)
     print(f"{'=' * 60}", file=sys.stderr)
 
     if missing_forms:
-        print(f"\nLemmas with no forms: {', '.join(missing_forms)}", file=sys.stderr)
+        print(
+            f"\nERROR: {len(missing_forms)} lemma(s) skipped, no usable MorphoDiTa noun "
+            f"forms: {', '.join(missing_forms)}\n"
+            "  Check the spelling, or give a full sg + pl + gender spec in "
+            "scripts/form_overrides.json.",
+            file=sys.stderr,
+        )
     if missing_translations:
         print(
             f"Lemmas with no translation: {', '.join(missing_translations)}",
             file=sys.stderr,
         )
+
+    print(
+        "\nNext: `pnpm exec prettier --write src/lib/data/word_bank.json` (the bank is "
+        "committed Prettier-formatted, so skipping this shows the whole file as changed), "
+        "then `pnpm tts:generate` for any new forms.",
+        file=sys.stderr,
+    )
 
     print(
         "\nDeclension data: MorphoDiTa, ÚFAL, Charles University",
@@ -1068,7 +1032,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         file=sys.stderr,
     )
 
-    return 0
+    return 1 if missing_forms else 0
 
 
 if __name__ == "__main__":

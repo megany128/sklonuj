@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import GraduationCap from '@lucide/svelte/icons/graduation-cap';
 	import Info from '@lucide/svelte/icons/info';
 	import BadgeCheck from '@lucide/svelte/icons/badge-check';
@@ -7,6 +8,13 @@
 	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import NavBar from '$lib/components/ui/NavBar.svelte';
+	import {
+		SERVER_TIME_ZONE,
+		calendarDayDiff,
+		formatDueDay,
+		formatDueTimeSuffix,
+		viewerTimeZone
+	} from './due-date';
 
 	interface ClassRow {
 		id: string;
@@ -22,6 +30,7 @@
 		assignmentCount: number;
 		avgAccuracy: number | null;
 		studentsBelowThreshold: number;
+		strugglingThreshold: number;
 	}
 
 	interface StudentClass {
@@ -49,7 +58,8 @@
 				typeof item.id === 'string' &&
 				typeof item.name === 'string' &&
 				typeof item.studentCount === 'number' &&
-				typeof item.assignmentCount === 'number'
+				typeof item.assignmentCount === 'number' &&
+				typeof item.strugglingThreshold === 'number'
 		);
 	}
 
@@ -195,46 +205,31 @@
 		nameError = null;
 	}
 
-	// Calendar-day diff between now and `dueDate`. Uses UTC-day math so the
-	// result is stable across DST transitions and independent of the browser
-	// timezone (source `due_date` is a UTC timestamptz).
-	function calendarDayDiff(dueDate: string): number {
-		const due = new Date(dueDate);
-		if (Number.isNaN(due.getTime())) return 0;
-		const MS_PER_DAY = 24 * 60 * 60 * 1000;
-		const dueDayUTC = Math.floor(due.getTime() / MS_PER_DAY);
-		const nowDayUTC = Math.floor(Date.now() / MS_PER_DAY);
-		return dueDayUTC - nowDayUTC;
-	}
-
-	function formatTimeSuffix(date: Date): string {
-		if (date.getUTCHours() === 0 && date.getUTCMinutes() === 0) return '';
-		return (
-			' at ' +
-			date.toLocaleTimeString('en-US', {
-				timeZone: 'UTC',
-				hour: 'numeric',
-				minute: '2-digit'
-			})
-		);
-	}
+	// Due dates are shown on the viewer's own clock. The server cannot know the
+	// viewer's zone, so the first render uses UTC and this switches as soon as
+	// the page is running in the browser.
+	let timeZone = $state(SERVER_TIME_ZONE);
+	onMount(() => {
+		timeZone = viewerTimeZone();
+	});
 
 	function formatDueDate(dueDate: string): string {
 		const date = new Date(dueDate);
-		const diffDays = calendarDayDiff(dueDate);
-		const timeSuffix = formatTimeSuffix(date);
-		if (diffDays < 0) {
+		if (Number.isNaN(date.getTime())) return '';
+		const now = new Date();
+		const diffDays = calendarDayDiff(date, now, timeZone);
+		const timeSuffix = formatDueTimeSuffix(date, timeZone);
+		// "Overdue" follows the instant, not the calendar day, so it agrees with
+		// the overdue count next to it.
+		if (date.getTime() < now.getTime()) {
+			if (diffDays === 0) return 'Overdue';
 			const abs = Math.abs(diffDays);
 			return `Overdue by ${abs} day${abs === 1 ? '' : 's'}`;
 		}
 		if (diffDays === 0) return `Today${timeSuffix}`;
 		if (diffDays === 1) return `Tomorrow${timeSuffix}`;
 		if (diffDays <= 6) return `In ${diffDays} days`;
-		return date.toLocaleDateString('en-US', {
-			timeZone: 'UTC',
-			month: 'short',
-			day: 'numeric'
-		});
+		return formatDueDay(date, timeZone);
 	}
 
 	async function copyClassCode(code: string, classId: string) {
@@ -349,7 +344,7 @@
 												{/if}
 												{#if cls.studentsBelowThreshold > 0}
 													<span class="text-xs font-medium text-negative-stroke">
-														{cls.studentsBelowThreshold} below 50%
+														{cls.studentsBelowThreshold} below {cls.strugglingThreshold}%
 													</span>
 												{/if}
 											</div>

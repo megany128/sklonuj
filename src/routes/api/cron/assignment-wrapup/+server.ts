@@ -15,14 +15,20 @@
  *
  * Skipping: archived classes, classes with an empty roster, missing class
  * rows, and teachers who have opted out via `profiles.teacher_email_updates`
- * are skipped without an email — but every processed assignment ends with
- * `wrapup_sent = true` so it is never re-scanned.
+ * have genuinely nothing to send, so their assignments are marked
+ * `wrapup_sent = true` without an email and never re-scanned.
+ *
+ * Delivery: `wrapup_sent` is otherwise set only after Resend accepted the
+ * email. If the send fails, or the teacher's address could not be resolved
+ * (a failed lookup is not "no recipient"), the flag stays unset and the next
+ * run tries again — until the assignment is `GIVE_UP_AFTER_DAYS` past due,
+ * when it is marked so a permanently undeliverable one stops being retried.
  *
  * Query shape: all supporting data (classes, memberships, assignment
  * progress, student + teacher profiles, auth emails) is fetched ONCE for
- * every due assignment and grouped in memory, so the run costs a constant
- * number of table round trips plus one auth lookup per recipient (bounded
- * concurrency) — not a fresh fan-out per assignment.
+ * every due assignment and grouped in memory. Roster and progress reads are
+ * paged, so a run is never cut off at PostgREST's 1,000-row cap. The emails
+ * go out through Resend's batch endpoint, 100 per request.
  */
 import { json } from '@sveltejs/kit';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -31,19 +37,20 @@ import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
 import { chunk, resolveUserEmails } from '$lib/server/auth-users';
 import { buildTeacherUnsubscribeUrl } from '$lib/server/email-unsubscribe';
+import { escapeHtml } from '$lib/server/escape-html';
+import {
+	BatchQueryError,
+	IN_FILTER_CHUNK,
+	fetchAllRows,
+	sendKeyedEmailBatches,
+	subjectLine,
+	toRecordArray,
+	type KeyedEmail
+} from '../cron-helpers';
 import type { RequestHandler } from './$types';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function toRecordArray(value: unknown): Record<string, unknown>[] {
-	if (!Array.isArray(value)) return [];
-	return value.filter(isRecord);
-}
-
-/** Keep `.in()` filter lists comfortably under PostgREST URL length limits. */
-const IN_FILTER_CHUNK = 200;
+/** Stop retrying an undeliverable wrap-up this long after the due date. */
+const GIVE_UP_AFTER_DAYS = 7;
 
 interface DueAssignment {
 	id: string;
@@ -53,16 +60,26 @@ interface DueAssignment {
 	due_date: string;
 }
 
-function toDueAssignments(data: unknown): DueAssignment[] {
-	const raw = toRecordArray(data);
-	return raw.filter(
-		(a): a is Record<string, unknown> & DueAssignment =>
+function toDueAssignments(rows: readonly Record<string, unknown>[]): DueAssignment[] {
+	const out: DueAssignment[] = [];
+	for (const a of rows) {
+		if (
 			typeof a.id === 'string' &&
 			typeof a.title === 'string' &&
 			typeof a.class_id === 'string' &&
 			typeof a.target_questions === 'number' &&
 			typeof a.due_date === 'string'
-	);
+		) {
+			out.push({
+				id: a.id,
+				title: a.title,
+				class_id: a.class_id,
+				target_questions: a.target_questions,
+				due_date: a.due_date
+			});
+		}
+	}
+	return out;
 }
 
 interface ClassRow {
@@ -84,16 +101,6 @@ interface ProgressRow {
 interface TeacherProfile {
 	display_name: string | null;
 	teacher_email_updates: boolean;
-}
-
-class BatchQueryError extends Error {
-	constructor(
-		public readonly table: string,
-		cause: unknown
-	) {
-		super(`Failed to query ${table}`);
-		this.cause = cause;
-	}
 }
 
 /**
@@ -133,7 +140,7 @@ async function fetchClasses(
 }
 
 /**
- * Fetch every roster in one pass (chunked `.in()`).
+ * Fetch every roster in one pass (chunked `.in()`, paged).
  * Returns `classId -> studentIds[]`.
  */
 async function fetchRosters(
@@ -142,12 +149,16 @@ async function fetchRosters(
 ): Promise<Map<string, string[]>> {
 	const membersByClass = new Map<string, string[]>();
 	for (const ids of chunk(classIds, IN_FILTER_CHUNK)) {
-		const { data, error } = await adminClient
-			.from('class_memberships')
-			.select('class_id, student_id')
-			.in('class_id', ids);
-		if (error) throw new BatchQueryError('class_memberships', error);
-		for (const m of toRecordArray(data)) {
+		const rows = await fetchAllRows('class_memberships', (from, to) =>
+			adminClient
+				.from('class_memberships')
+				.select('class_id, student_id')
+				.in('class_id', ids)
+				.order('class_id')
+				.order('student_id')
+				.range(from, to)
+		);
+		for (const m of rows) {
 			if (typeof m.class_id !== 'string' || typeof m.student_id !== 'string') continue;
 			const list = membersByClass.get(m.class_id) ?? [];
 			list.push(m.student_id);
@@ -159,7 +170,7 @@ async function fetchRosters(
 
 /**
  * Fetch every progress row for the due assignments in one pass (chunked
- * `.in()`). Returns `assignmentId -> (studentId -> ProgressRow)`.
+ * `.in()`, paged). Returns `assignmentId -> (studentId -> ProgressRow)`.
  */
 async function fetchProgress(
 	adminClient: SupabaseClient,
@@ -167,12 +178,16 @@ async function fetchProgress(
 ): Promise<Map<string, Map<string, ProgressRow>>> {
 	const progressByAssignment = new Map<string, Map<string, ProgressRow>>();
 	for (const ids of chunk(assignmentIds, IN_FILTER_CHUNK)) {
-		const { data, error } = await adminClient
-			.from('assignment_progress')
-			.select('assignment_id, student_id, questions_attempted, questions_correct, completed_at')
-			.in('assignment_id', ids);
-		if (error) throw new BatchQueryError('assignment_progress', error);
-		for (const p of toRecordArray(data)) {
+		const rows = await fetchAllRows('assignment_progress', (from, to) =>
+			adminClient
+				.from('assignment_progress')
+				.select('assignment_id, student_id, questions_attempted, questions_correct, completed_at')
+				.in('assignment_id', ids)
+				.order('assignment_id')
+				.order('student_id')
+				.range(from, to)
+		);
+		for (const p of rows) {
 			if (
 				typeof p.assignment_id !== 'string' ||
 				typeof p.student_id !== 'string' ||
@@ -245,15 +260,6 @@ async function fetchTeacherProfiles(
 		}
 	}
 	return profileById;
-}
-
-function escapeHtml(str: string): string {
-	return str
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
 }
 
 interface WrapupStats {
@@ -404,27 +410,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 
 	const now = new Date();
 
-	// Find assignments whose due date has passed and whose wrap-up hasn't been sent
-	const { data: dueData, error: dueError } = await adminClient
-		.from('assignments')
-		.select('id, title, class_id, target_questions, due_date')
-		.eq('wrapup_sent', false)
-		.not('due_date', 'is', null)
-		.lte('due_date', now.toISOString());
-
-	if (dueError) {
-		return json({ error: 'Failed to query assignments for wrap-up emails' }, { status: 500 });
-	}
-
-	const dueAssignments = toDueAssignments(dueData);
-
-	if (dueAssignments.length === 0) {
-		return json({ ok: true, wrapups_sent: 0 });
-	}
-
 	// Prefetch everything in one batched pass per table. A failed batch query
 	// aborts the run rather than silently marking every assignment as sent
 	// with zero recipients.
+	let dueAssignments: DueAssignment[];
 	let classById: Map<string, ClassRow>;
 	let membersByClass: Map<string, string[]>;
 	let progressByAssignment: Map<string, Map<string, ProgressRow>>;
@@ -432,6 +421,23 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	let teacherProfileById: Map<string, TeacherProfile>;
 	let teacherEmailById: Map<string, string>;
 	try {
+		// Assignments whose due date has passed and whose wrap-up hasn't been sent
+		dueAssignments = toDueAssignments(
+			await fetchAllRows('assignments', (from, to) =>
+				adminClient
+					.from('assignments')
+					.select('id, title, class_id, target_questions, due_date')
+					.eq('wrapup_sent', false)
+					.not('due_date', 'is', null)
+					.lte('due_date', now.toISOString())
+					.order('id')
+					.range(from, to)
+			)
+		);
+		if (dueAssignments.length === 0) {
+			return json({ ok: true, wrapups_sent: 0 });
+		}
+
 		const classIds = Array.from(new Set(dueAssignments.map((a) => a.class_id)));
 		classById = await fetchClasses(adminClient, classIds);
 		membersByClass = await fetchRosters(adminClient, classIds);
@@ -461,33 +467,61 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			if (teacherProfile && !teacherProfile.teacher_email_updates) continue;
 			emailableTeacherIds.add(classRow.teacher_id);
 		}
-		teacherEmailById = await resolveUserEmails(adminClient, emailableTeacherIds);
+		try {
+			teacherEmailById = await resolveUserEmails(adminClient, emailableTeacherIds);
+		} catch (err: unknown) {
+			throw new BatchQueryError('auth users', err);
+		}
 	} catch (err) {
 		const table = err instanceof BatchQueryError ? err.table : 'wrap-up data';
 		console.error(`assignment-wrapup: failed to query ${table}`, err);
 		return json({ error: `Failed to query ${table}` }, { status: 500 });
 	}
 
-	let totalWrapupsSent = 0;
+	const giveUpBefore = now.getTime() - GIVE_UP_AFTER_DAYS * 24 * 60 * 60 * 1000;
+	/** Too long past due to keep retrying a wrap-up that can't be delivered. */
+	const isAbandoned = (assignment: DueAssignment): boolean => {
+		const due = Date.parse(assignment.due_date);
+		return Number.isNaN(due) || due < giveUpBefore;
+	};
+
+	const queue: KeyedEmail[] = [];
+	/** Assignments whose flag is set if their email (when they have one) is accepted. */
+	const pending: DueAssignment[] = [];
+	/** Assignments to mark regardless: nothing to send, or given up on. */
+	const markNow: string[] = [];
+	let awaitingRetry = 0;
+	let abandoned = 0;
 
 	for (const assignment of dueAssignments) {
 		const classRow = classById.get(assignment.class_id);
 		const rosterIds = classRow ? (membersByClass.get(classRow.id) ?? []) : [];
 		const teacherProfile = classRow ? teacherProfileById.get(classRow.teacher_id) : undefined;
 		const teacherOptedIn = teacherProfile === undefined || teacherProfile.teacher_email_updates;
-		const teacherEmail = classRow ? teacherEmailById.get(classRow.teacher_id) : undefined;
 
-		// Skip without emailing: missing/archived class, empty roster, opted-out
-		// teacher, or unresolvable teacher email. Still mark the assignment as
-		// sent so it is never re-scanned.
-		if (
-			!classRow ||
-			classRow.archived ||
-			rosterIds.length === 0 ||
-			!teacherOptedIn ||
-			!teacherEmail
-		) {
-			await adminClient.from('assignments').update({ wrapup_sent: true }).eq('id', assignment.id);
+		// Genuinely nothing to send: missing/archived class, empty roster or an
+		// opted-out teacher. Mark the assignment so it is never re-scanned.
+		if (!classRow || classRow.archived || rosterIds.length === 0 || !teacherOptedIn) {
+			markNow.push(assignment.id);
+			continue;
+		}
+
+		// The teacher should get this email, but their address did not resolve.
+		// That is a failed lookup, not "no recipient": retry on the next run.
+		const teacherEmail = teacherEmailById.get(classRow.teacher_id);
+		if (!teacherEmail) {
+			if (isAbandoned(assignment)) {
+				abandoned++;
+				markNow.push(assignment.id);
+				console.error(
+					`assignment-wrapup: giving up on assignment ${assignment.id}: teacher email never resolved`
+				);
+			} else {
+				awaitingRetry++;
+				console.error(
+					`assignment-wrapup: no email resolved for the teacher of assignment ${assignment.id}; will retry`
+				);
+			}
 			continue;
 		}
 
@@ -498,43 +532,74 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			studentNameById
 		);
 
-		const assignmentUrl = `${siteOrigin}/classes/${classRow.id}/assignments/${assignment.id}`;
+		const assignmentUrl = `${siteOrigin}/classes/${encodeURIComponent(classRow.id)}/assignments/${encodeURIComponent(assignment.id)}`;
 		const unsubscribeUrl = await buildTeacherUnsubscribeUrl(
 			siteOrigin,
 			classRow.teacher_id,
 			cronSecret
 		);
 
-		const sendResult = await resend.emails.send({
-			from: fromAddress,
-			to: [teacherEmail],
-			subject: `[${classRow.name}] Assignment Wrap-up: ${assignment.title}`,
-			html: buildWrapupHtml(
-				assignment,
-				classRow.name,
-				stats,
-				assignmentUrl,
-				siteOrigin,
-				unsubscribeUrl
-			),
-			headers: {
-				'List-Unsubscribe': `<${unsubscribeUrl}>`,
-				'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
+		queue.push({
+			key: assignment.id,
+			email: {
+				from: fromAddress,
+				to: [teacherEmail],
+				subject: subjectLine(`[${classRow.name}] Assignment Wrap-up: ${assignment.title}`),
+				html: buildWrapupHtml(
+					assignment,
+					classRow.name,
+					stats,
+					assignmentUrl,
+					siteOrigin,
+					unsubscribeUrl
+				),
+				headers: {
+					'List-Unsubscribe': `<${unsubscribeUrl}>`,
+					'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'
+				}
 			}
 		});
-
-		if (sendResult.error) {
-			console.error(
-				`assignment-wrapup: failed to send wrap-up for assignment ${assignment.id}`,
-				sendResult.error
-			);
-		} else {
-			totalWrapupsSent++;
-		}
-
-		// Mark wrap-up as sent
-		await adminClient.from('assignments').update({ wrapup_sent: true }).eq('id', assignment.id);
+		pending.push(assignment);
 	}
 
-	return json({ ok: true, wrapups_sent: totalWrapupsSent });
+	const outcome = await sendKeyedEmailBatches(resend, queue, 'assignment-wrapup');
+
+	for (const assignment of pending) {
+		if (!outcome.failedKeys.has(assignment.id)) {
+			markNow.push(assignment.id);
+		} else if (isAbandoned(assignment)) {
+			abandoned++;
+			markNow.push(assignment.id);
+			console.error(
+				`assignment-wrapup: giving up on assignment ${assignment.id}: send kept failing`
+			);
+		} else {
+			awaitingRetry++;
+		}
+	}
+
+	let flagUpdatesFailed = 0;
+	for (const ids of chunk(markNow, IN_FILTER_CHUNK)) {
+		const { error } = await adminClient
+			.from('assignments')
+			.update({ wrapup_sent: true })
+			.in('id', ids);
+		if (error) {
+			// Any email in this chunk that did go out will be sent again next run.
+			flagUpdatesFailed += ids.length;
+			console.error(
+				`assignment-wrapup: failed to set wrapup_sent for ${ids.length} assignments`,
+				error
+			);
+		}
+	}
+
+	return json({
+		ok: outcome.failed === 0 && awaitingRetry === 0 && flagUpdatesFailed === 0,
+		wrapups_sent: outcome.sent,
+		wrapups_failed: outcome.failed,
+		assignments_awaiting_retry: awaitingRetry,
+		assignments_abandoned: abandoned,
+		flag_updates_failed: flagUpdatesFailed
+	});
 };

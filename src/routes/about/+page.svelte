@@ -3,6 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import NavBar from '$lib/components/ui/NavBar.svelte';
+	import posthog from '$lib/posthog';
+	import { lingofableUrl } from '$lib/lingofable/links';
 
 	let user = $derived(page.data.user);
 </script>
@@ -94,14 +96,28 @@
 				</p>
 				<p class="mt-3 text-sm leading-relaxed text-text-subtitle">
 					On the side, I'm also building
+					<!-- eslint-disable svelte/no-navigation-without-resolve -- external links, built by lingofableUrl -->
+					<!-- No rel="noreferrer" on these two: Lingofable counts the referring host. -->
 					<a
-						href="https://lingofable.com"
+						href={lingofableUrl('/czech-stories', 'about')}
 						target="_blank"
-						rel="noopener noreferrer"
+						rel="noopener"
+						onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'about' })}
 						class="font-medium text-text-default underline decoration-dotted underline-offset-2 hover:text-emphasis"
 						>Lingofable</a
-					> with said boyfriend. It's a comprehensible-input mobile app that turns short fables into language-learning
-					material. Czech is coming soon!
+					>
+					with said boyfriend. It's a comprehensible-input mobile app that turns short fables into language-learning
+					material. Its
+					<a
+						href={lingofableUrl('/czech-stories', 'about')}
+						target="_blank"
+						rel="noopener"
+						onclick={() => posthog.capture('lingofable_ad_clicked', { placement: 'about' })}
+						class="font-medium text-text-default underline decoration-dotted underline-offset-2 hover:text-emphasis"
+						>Czech stories</a
+					>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					are out now.
 				</p>
 			</section>
 
