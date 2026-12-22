@@ -144,6 +144,67 @@ body {
 	transform: scale(0.97);
 }
 
+/* Screen changes (see app/screen-motion.ts). A pushed screen comes in from
+   the right over the one it covers, which eases a little way left; going back
+   is the same film reversed. The review cross-fades. */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: 340ms;
+	animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+	animation-fill-mode: both;
+}
+
+html[data-screen-move='fade']::view-transition-old(root),
+html[data-screen-move='fade']::view-transition-new(root) {
+	animation-duration: 200ms;
+	animation-timing-function: ease-out;
+}
+
+html[data-screen-move='forward']::view-transition-old(root) {
+	animation-name: screenRecede;
+}
+html[data-screen-move='forward']::view-transition-new(root) {
+	animation-name: screenPushIn;
+}
+html[data-screen-move='back']::view-transition-old(root) {
+	z-index: 1;
+	animation-name: screenPushOut;
+}
+html[data-screen-move='back']::view-transition-new(root) {
+	animation-name: screenReturn;
+}
+
+@keyframes screenPushIn {
+	from {
+		transform: translateX(100%);
+	}
+}
+@keyframes screenPushOut {
+	to {
+		transform: translateX(100%);
+	}
+}
+@keyframes screenRecede {
+	to {
+		transform: translateX(-28%);
+		opacity: 0.6;
+	}
+}
+@keyframes screenReturn {
+	from {
+		transform: translateX(-28%);
+		opacity: 0.6;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-old(root),
+	::view-transition-new(root) {
+		animation-name: none !important;
+		animation-duration: 1ms;
+	}
+}
+
 .screen-enter {
 	animation: screenEnter 0.28s cubic-bezier(0.23, 1, 0.32, 1);
 }
