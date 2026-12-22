@@ -5,6 +5,22 @@ import type { CellSchedule } from '$lib/types';
 import { practiceDate } from '$lib/utils/practice-week';
 import { isMissingFunctionError, sanitizeDeckProgress } from '$lib/engine/deck-progress';
 import {
+	SESSION_BATCH_SIZE,
+	WEB_SOURCE,
+	chunk,
+	isMissingRelationError,
+	mergeSession,
+	parseSessionCounters,
+	parseSessionRow,
+	parseSourceRow,
+	sanitizeSessionCaseScores,
+	toRpcSessions,
+	toSessionRowJson,
+	webSeedSession,
+	type DaySession,
+	type SessionCounters
+} from '$lib/server/practice-sessions';
+import {
 	MAX_CELL_CLOCK_SKEW_MS,
 	MAX_CELL_SCHEDULE_KEYS,
 	dropFutureCells,
@@ -30,33 +46,6 @@ const MAX_REQUEST_BYTES = 256 * 1024; // 256KB
 
 function isValidLevel(value: unknown): value is Level {
 	return typeof value === 'string' && VALID_LEVELS.has(value);
-}
-
-function isValidSessionCaseScore(value: unknown): value is { attempted: number; correct: number } {
-	if (!isRecord(value)) return false;
-	const attempted = value['attempted'];
-	const correct = value['correct'];
-	return (
-		typeof attempted === 'number' &&
-		typeof correct === 'number' &&
-		Number.isFinite(attempted) &&
-		Number.isFinite(correct) &&
-		attempted >= 0 &&
-		correct >= 0 &&
-		attempted <= 1_000_000 &&
-		correct <= 1_000_000 &&
-		correct <= attempted
-	);
-}
-
-function isValidSessionCaseScoresRecord(
-	value: unknown
-): value is Record<string, { attempted: number; correct: number }> {
-	if (!isRecord(value)) return false;
-	for (const key of Object.keys(value)) {
-		if (!isValidSessionCaseScore(value[key])) return false;
-	}
-	return true;
 }
 
 function isValidScoresRecord(value: unknown): value is ScoresRecord {
@@ -103,12 +92,7 @@ function validateCellSchedule(value: unknown, now: number): CellSchedule | null 
 	return truncateCellSchedule(cells, MAX_CELL_SCHEDULE_KEYS);
 }
 
-interface ValidatedSession {
-	sessionDate: string;
-	questionsAttempted: number;
-	questionsCorrect: number;
-	caseScores: Record<string, { attempted: number; correct: number }>;
-}
+type ValidatedSession = DaySession;
 
 function validateProgress(
 	value: unknown
@@ -197,19 +181,19 @@ function validateSession(
 	const questionsAttempted = value['questionsAttempted'];
 	if (
 		typeof questionsAttempted !== 'number' ||
-		!Number.isFinite(questionsAttempted) ||
+		!Number.isInteger(questionsAttempted) ||
 		questionsAttempted < 0 ||
 		questionsAttempted > 1_000_000
 	)
 		return {
 			valid: false,
-			reason: 'session.questionsAttempted must be a non-negative number <= 1,000,000'
+			reason: 'session.questionsAttempted must be a non-negative whole number <= 1,000,000'
 		};
 
 	const questionsCorrect = value['questionsCorrect'];
 	if (
 		typeof questionsCorrect !== 'number' ||
-		!Number.isFinite(questionsCorrect) ||
+		!Number.isInteger(questionsCorrect) ||
 		questionsCorrect < 0 ||
 		questionsCorrect > 1_000_000 ||
 		questionsCorrect > questionsAttempted
@@ -217,12 +201,11 @@ function validateSession(
 		return {
 			valid: false,
 			reason:
-				'session.questionsCorrect must be a non-negative number <= 1,000,000 and <= questionsAttempted'
+				'session.questionsCorrect must be a non-negative whole number <= 1,000,000 and <= questionsAttempted'
 		};
 
-	const rawCaseScores = value['caseScores'];
-	const caseScores: Record<string, { attempted: number; correct: number }> =
-		isValidSessionCaseScoresRecord(rawCaseScores) ? rawCaseScores : {};
+	// A malformed entry is dropped, never a reason to refuse the day's counts.
+	const caseScores = sanitizeSessionCaseScores(value['caseScores']);
 
 	return {
 		valid: true,
@@ -235,77 +218,55 @@ function validateSession(
 	};
 }
 
-type SessionCaseScores = Record<string, { attempted: number; correct: number }>;
-
-interface SessionCounters {
-	questionsAttempted: number;
-	questionsCorrect: number;
-	caseScores: SessionCaseScores;
-}
-
 /**
- * Merge an incoming session into an existing row by taking the per-field MAX
- * so concurrent tabs (or stale-then-fresh requests) can't shrink a day's
- * totals. Case scores present only on the existing row are kept as-is.
- * MAX is associative and commutative, so folding several same-day sessions
- * through this in any order yields the same row as applying them one by one.
- */
-function mergeSession(existing: SessionCounters, incoming: SessionCounters): SessionCounters {
-	const caseScores: SessionCaseScores = { ...existing.caseScores };
-	for (const [key, val] of Object.entries(incoming.caseScores)) {
-		const prev = caseScores[key] ?? { attempted: 0, correct: 0 };
-		caseScores[key] = {
-			attempted: Math.max(val.attempted, prev.attempted),
-			correct: Math.max(val.correct, prev.correct)
-		};
-	}
-	return {
-		questionsAttempted: Math.max(incoming.questionsAttempted, existing.questionsAttempted),
-		questionsCorrect: Math.max(incoming.questionsCorrect, existing.questionsCorrect),
-		caseScores
-	};
-}
-
-function nonNegativeInt(value: unknown): number {
-	return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
-/** Narrow an untyped practice_sessions row from Supabase into merge input. */
-function parseExistingSessionRow(row: unknown): { sessionDate: string } & SessionCounters {
-	if (!isRecord(row))
-		return { sessionDate: '', questionsAttempted: 0, questionsCorrect: 0, caseScores: {} };
-	const sessionDate = row['session_date'];
-	const rawCaseScores = row['case_scores'];
-	return {
-		sessionDate: typeof sessionDate === 'string' ? sessionDate : '',
-		questionsAttempted: nonNegativeInt(row['questions_attempted']),
-		questionsCorrect: nonNegativeInt(row['questions_correct']),
-		caseScores: isValidSessionCaseScoresRecord(rawCaseScores) ? rawCaseScores : {}
-	};
-}
-
-function chunk<T>(items: readonly T[], size: number): T[][] {
-	const out: T[][] = [];
-	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-	return out;
-}
-
-// Keeps both the `.in(...)` query string and the upsert body bounded.
-const SESSION_BATCH_SIZE = 200;
-
-/**
- * Upsert practice sessions for a user, merging each into any existing row for
- * the same date (per-field MAX). Batched: one select per 200 distinct dates
- * and one upsert per 200 rows, instead of a select + upsert per session.
+ * Record the website's running totals for one or more practice days.
+ *
+ * `record_practice_sessions` (migration 045) merges each into the caller's
+ * 'web' row for that day by per-field MAX, so a repeated or stale upload
+ * changes nothing, then rewrites the day's `practice_sessions` row as the sum
+ * over every source (website + iOS app), all under a per-user lock.
+ *
+ * A database that does not have the function yet gets the old
+ * read-merge-upsert of the total row instead; the function credits such
+ * direct writes to 'web' once it exists, so either deploy order is safe.
  * Returns an error message on failure, or null on success.
  */
-async function upsertSessions(
+async function recordSessions(
 	supabase: App.Locals['supabase'],
 	userId: string,
 	sessions: readonly ValidatedSession[]
 ): Promise<string | null> {
 	if (sessions.length === 0) return null;
 
+	// One call at a time: they queue on the same per-user lock anyway.
+	for (const batch of chunk(sessions, SESSION_BATCH_SIZE)) {
+		const { error } = await supabase.rpc('record_practice_sessions', {
+			p_source: WEB_SOURCE,
+			p_sessions: toRpcSessions(batch)
+		});
+		if (!error) continue;
+		if (isMissingFunctionError(error)) {
+			// Redoing a batch the function already took is harmless (MAX).
+			return upsertSessionTotals(supabase, userId, sessions);
+		}
+		console.error('sync: failed to record practice sessions', error);
+		return 'Failed to upsert practice session';
+	}
+	return null;
+}
+
+/**
+ * Before migration 045 only: merge each session into the stored row for the
+ * same date (per-field MAX) and upsert it. Batched: one select per 200
+ * distinct dates and one upsert per 200 rows.
+ * Never call this while `record_practice_sessions` exists: the total row is
+ * then derived from the per-source rows and must not be written directly.
+ */
+async function upsertSessionTotals(
+	supabase: App.Locals['supabase'],
+	userId: string,
+	sessions: readonly ValidatedSession[]
+): Promise<string | null> {
 	const dates = [...new Set(sessions.map((s) => s.sessionDate))];
 
 	const selectResults = await Promise.all(
@@ -323,7 +284,7 @@ async function upsertSessions(
 	for (const { data, error } of selectResults) {
 		if (error) return 'Failed to upsert practice session';
 		for (const raw of data ?? []) {
-			const row = parseExistingSessionRow(raw);
+			const row = parseSessionRow(raw);
 			if (row.sessionDate !== '') mergedByDate.set(row.sessionDate, row);
 		}
 	}
@@ -494,19 +455,44 @@ export const GET: RequestHandler = async ({ locals }) => {
 
 	// The same practice day the client files its answers under.
 	const today = practiceDate();
-	const { data, error } = await locals.supabase
-		.from('practice_sessions')
-		.select('questions_attempted, questions_correct, case_scores')
-		.eq('user_id', user.id)
-		.eq('session_date', today)
-		.maybeSingle();
+	const [totalResult, sourcesResult] = await Promise.all([
+		locals.supabase
+			.from('practice_sessions')
+			.select('questions_attempted, questions_correct, case_scores')
+			.eq('user_id', user.id)
+			.eq('session_date', today)
+			.maybeSingle(),
+		locals.supabase
+			.from('practice_session_sources')
+			.select('source, questions_attempted, questions_correct, case_scores')
+			.eq('user_id', user.id)
+			.eq('session_date', today)
+	]);
 
-	if (error) {
+	if (totalResult.error) {
+		return json({ error: 'Failed to fetch today session' }, { status: 500 });
+	}
+	const total = totalResult.data === null ? null : parseSessionCounters(totalResult.data);
+
+	// Before migration 045 there are no per-source rows and the website is the
+	// only client, so the total is its own count.
+	if (sourcesResult.error && isMissingRelationError(sourcesResult.error)) {
+		return json({ todaySession: toSessionRowJson(total), todayTotal: toSessionRowJson(total) });
+	}
+	if (sourcesResult.error) {
+		// Falling back to the total here could hand the client the phone's
+		// answers to upload again as its own; it starts from zero instead and
+		// the per-source MAX keeps what is stored.
 		return json({ error: 'Failed to fetch today session' }, { status: 500 });
 	}
 
+	// `todaySession` is what the client seeds its running count from, so it is
+	// the website's own share of the day, never the phone's (see
+	// webSeedSession). `todayTotal` is the whole day across clients.
+	const sources = (sourcesResult.data ?? []).map(parseSourceRow);
 	return json({
-		todaySession: data ?? null
+		todaySession: toSessionRowJson(webSeedSession(total, sources)),
+		todayTotal: toSessionRowJson(total)
 	});
 };
 
@@ -577,7 +563,7 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	// leaderboard endpoint enforces (5,000 questions a day, a date near
 	// today) is left out instead, so that a device with a wrong clock still
 	// gets its progress saved. Both lists go through one upsert, which folds
-	// same-day entries together.
+	// same-day entries together into this client's `web` share.
 	const sessionsToStore: ValidatedSession[] = [];
 	let sessionsSkipped = 0;
 
@@ -626,7 +612,7 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 
 	const [progressOutcome, sessionFailure] = await Promise.all([
 		syncUserProgress(locals.supabase, user.id, progress, streak, deckProgress),
-		upsertSessions(locals.supabase, user.id, sessionsToStore)
+		recordSessions(locals.supabase, user.id, sessionsToStore)
 	]);
 
 	const failure = progressOutcome.error ?? sessionFailure;

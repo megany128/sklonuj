@@ -23,7 +23,12 @@ export type LingofablePlacement =
 	| 'practice-strip'
 	| 'resources-card'
 	| 'about'
-	| 'footer';
+	| 'footer'
+	// The iOS app: the card on a review's summary, the row in Settings, and
+	// the row last on Today.
+	| 'ios-summary'
+	| 'ios-settings'
+	| 'ios-today';
 
 /** The pages on Lingofable a link may land on (never `/auth/…`). */
 export type LingofablePath =

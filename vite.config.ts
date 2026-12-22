@@ -44,7 +44,9 @@ export default defineConfig({
 				test: {
 					name: 'server',
 					environment: 'node',
-					include: ['src/**/*.{test,spec}.{js,ts}'],
+					// mobile/src/app holds the iOS app's pure logic; it shares this
+					// project so the app's rules are tested with the engine they use.
+					include: ['src/**/*.{test,spec}.{js,ts}', 'mobile/src/app/**/*.{test,spec}.ts'],
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 				}
 			}

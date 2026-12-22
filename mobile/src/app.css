@@ -1,0 +1,450 @@
+@import '@fontsource/gabarito/latin-400.css';
+@import '@fontsource/gabarito/latin-ext-400.css';
+@import '@fontsource/gabarito/latin-600.css';
+@import '@fontsource/gabarito/latin-ext-600.css';
+@import '@fontsource/gabarito/latin-700.css';
+@import '@fontsource/gabarito/latin-ext-700.css';
+/* The website's tokens, dark theme and drill animations, shared as they are. */
+@import '../../src/app.css';
+/* The drill components live outside this folder; scan them for class names. */
+@source '../../src/lib';
+
+/* Colours the app holds to WCAG AA where the website's shared tokens fall
+   short on a phone in daylight: small grey text and status colours at 4.5:1 or
+   better. Borders stay soft on purpose: they are decoration, not information.
+   The grey fill (progress track, chips, segmented switch) is warmer and a step
+   darker than the website's, which vanishes on the cream page. */
+:root {
+	--color-shaded-background: #ebe4df;
+	--color-darker-shaded-background: #d9d0ca;
+	--color-text-subtitle: #6c6c6c;
+	--color-darker-subtitle: #666666;
+	--color-positive-stroke: #2c9a0a;
+	--color-negative-stroke: #c02d2d;
+	--color-warning-text: #a34a05;
+}
+
+.dark {
+	--color-shaded-background: #34312d;
+	--color-darker-shaded-background: #45413c;
+	--color-text-subtitle: #a09d98;
+	--color-darker-subtitle: #a8a5a0;
+	--color-positive-stroke: #4aaa2a;
+	--color-negative-stroke: #e08888;
+	--color-warning-text: #fbbf24;
+}
+
+/* A case's numbered dot, with the website's white numeral (the owner's choice
+   over a darker, higher-contrast one: the case's name is always beside it). */
+.case-dot {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border-radius: 9999px;
+	color: #ffffff;
+	font-weight: 700;
+}
+
+/* What separates an app from a page in a web view. */
+html {
+	-webkit-tap-highlight-color: transparent;
+	-webkit-text-size-adjust: 100%;
+	overscroll-behavior: none;
+	/* The website reserves a scrollbar gutter; a phone has no scrollbar. */
+	scrollbar-gutter: auto;
+}
+
+body {
+	margin: 0;
+	color: var(--color-text-default);
+	background-color: var(--color-page-background);
+}
+
+/* Under 16px, iOS zooms the page into a focused field and never zooms back. */
+input,
+textarea,
+select {
+	font-size: max(16px, 1em);
+}
+
+button,
+a,
+[role='button'],
+[role='switch'],
+[role='radio'] {
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+
+/* The page itself never scrolls: a document that slides under the status bar
+   is what gives a web view away. Each screen is a fixed frame, like a native
+   view controller, and only its middle scrolls. */
+html,
+body {
+	position: fixed;
+	inset: 0;
+	overflow: hidden;
+}
+
+/* One screen: edge to edge, padded clear of the notch and the home bar, and
+   lifted clear of the keyboard while it is up (the layout sets
+   --keyboard-height), so whatever is pinned to the bottom rides on top of it. */
+.app-screen {
+	position: fixed;
+	inset: 0;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	max-width: 32rem;
+	margin: 0 auto;
+	padding-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+	padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);
+	padding-bottom: calc(
+		max(env(safe-area-inset-bottom, 0px), var(--keyboard-height, 0px)) + 0.75rem
+	);
+	padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem);
+	/* Close to the curve the iOS keyboard itself moves on. */
+	transition: padding-bottom 0.28s cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+/* The scrolling middle of a screen. It bleeds to the screen edges so content
+   is not clipped at the side padding, and keeps its own bounce. */
+.app-scroll {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	-webkit-overflow-scrolling: touch;
+	scrollbar-width: none;
+	margin: 0 -1.25rem;
+	padding: 0 1.25rem 1rem;
+}
+
+.app-scroll::-webkit-scrollbar {
+	display: none;
+}
+
+/* What stays under the thumb: the main button, or the answer dock. */
+.app-footer {
+	flex: 0 0 auto;
+	padding-top: 0.75rem;
+}
+
+/* Press feedback lands when the finger does, not when it lifts. */
+.pressable {
+	transition:
+		transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+		opacity 120ms ease-out;
+}
+
+.pressable:active {
+	transform: scale(0.97);
+}
+
+/* Screen changes (see app/screen-motion.ts). A pushed screen comes in from
+   the right over the one it covers, which eases a little way left; going back
+   is the same film reversed. The review cross-fades. */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: 340ms;
+	animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+	animation-fill-mode: both;
+}
+
+html[data-screen-move='fade']::view-transition-old(root),
+html[data-screen-move='fade']::view-transition-new(root) {
+	animation-duration: 200ms;
+	animation-timing-function: ease-out;
+}
+
+html[data-screen-move='forward']::view-transition-old(root) {
+	animation-name: screenRecede;
+}
+html[data-screen-move='forward']::view-transition-new(root) {
+	animation-name: screenPushIn;
+}
+html[data-screen-move='back']::view-transition-old(root) {
+	z-index: 1;
+	animation-name: screenPushOut;
+}
+html[data-screen-move='back']::view-transition-new(root) {
+	animation-name: screenReturn;
+}
+
+@keyframes screenPushIn {
+	from {
+		transform: translateX(100%);
+	}
+}
+@keyframes screenPushOut {
+	to {
+		transform: translateX(100%);
+	}
+}
+@keyframes screenRecede {
+	to {
+		transform: translateX(-28%);
+		opacity: 0.6;
+	}
+}
+@keyframes screenReturn {
+	from {
+		transform: translateX(-28%);
+		opacity: 0.6;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-old(root),
+	::view-transition-new(root) {
+		animation-name: none !important;
+		animation-duration: 1ms;
+	}
+}
+
+.screen-enter {
+	animation: screenEnter 0.28s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes screenEnter {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+/* Motion. Things that happen on every question are short and quiet; the
+   moments that happen once a day (the summary, the streak) get more room.
+   Only transform and opacity move, so everything stays on the compositor. */
+:root {
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	/* A little past the target and back: for things that should feel earned. */
+	--ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.feedback-enter {
+	animation: feedbackEnter 0.22s var(--ease-out) both;
+}
+
+@keyframes feedbackEnter {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+
+/* A tick or a cross landing: it arrives with a small overshoot. */
+.pop-in {
+	animation: popIn 0.32s var(--ease-pop) both;
+	animation-delay: var(--delay, 0ms);
+}
+
+@keyframes popIn {
+	from {
+		opacity: 0;
+		transform: scale(0.6);
+	}
+}
+
+/* A wrong answer: the field shakes its head, briefly. */
+.shake {
+	animation: shake 0.3s ease-in-out;
+}
+
+@keyframes shake {
+	20% {
+		transform: translateX(-6px);
+	}
+	50% {
+		transform: translateX(5px);
+	}
+	80% {
+		transform: translateX(-2px);
+	}
+}
+
+/* Rows that arrive one after another (summary, sheets). */
+.stagger > * {
+	animation: riseIn 0.34s var(--ease-out) both;
+	animation-delay: calc(var(--stagger-start, 0ms) + var(--i, 0) * 55ms);
+}
+
+.rise-in {
+	animation: riseIn 0.34s var(--ease-out) both;
+	animation-delay: var(--delay, 0ms);
+}
+
+@keyframes riseIn {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+}
+
+/* The streak flame flickers once when a day is added to it. */
+.flame-lit {
+	transform-origin: 50% 90%;
+	animation: flameLit 0.7s var(--ease-out) both;
+	animation-delay: var(--delay, 0ms);
+}
+
+@keyframes flameLit {
+	0% {
+		transform: scale(0.7) rotate(0deg);
+	}
+	35% {
+		transform: scale(1.25) rotate(-8deg);
+	}
+	60% {
+		transform: scale(0.95) rotate(6deg);
+	}
+	100% {
+		transform: scale(1) rotate(0deg);
+	}
+}
+
+/* A clean sweep: a few sparks fly out from the score, once. */
+.spark {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 9999px;
+	opacity: 0;
+	animation: spark 0.9s var(--ease-out) 0.55s both;
+}
+
+@keyframes spark {
+	0% {
+		opacity: 1;
+		transform: translate(-50%, -50%) scale(0.4);
+	}
+	70% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+		transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1);
+	}
+}
+
+/* The card stack: every question, and the two cards that greet a new learner. */
+/* Room for a card to leave sideways without a scrollbar appearing. */
+.card-well {
+	overflow-x: hidden;
+	padding-top: 0.75rem;
+	padding-bottom: 1.5rem;
+}
+
+/* Both cards share one cell while one leaves and the next arrives. */
+.card-stack {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.card {
+	position: relative;
+	z-index: 2;
+	grid-area: 1 / 1;
+	/* Never wider than the screen, however long a typed word is. */
+	min-width: 0;
+	border: 1px solid var(--color-card-stroke);
+	border-radius: 28px;
+	background: var(--color-card-bg);
+	padding: 1.25rem 1.125rem 1rem;
+	box-shadow:
+		0 1px 2px rgb(0 0 0 / 0.04),
+		0 12px 28px -16px rgb(0 0 0 / 0.22);
+	will-change: transform;
+	transition: border-color 200ms ease;
+}
+
+/* The verdict tints the card's edge; the box inside carries the colour. */
+.card-correct {
+	border-color: color-mix(in srgb, var(--color-positive-stroke) 45%, var(--color-card-stroke));
+	animation: cardNod 0.36s var(--ease-pop);
+}
+
+.card-wrong {
+	border-color: color-mix(in srgb, var(--color-negative-stroke) 40%, var(--color-card-stroke));
+}
+
+/* A right answer: the card dips and springs back, once. */
+@keyframes cardNod {
+	40% {
+		transform: scale(0.985) translateY(2px);
+	}
+}
+
+/* The edges of the cards still to come. */
+.card-under {
+	position: absolute;
+	inset: auto 0 0;
+	height: 3rem;
+	border: 1px solid var(--color-card-stroke);
+	border-radius: 28px;
+	background: var(--color-card-bg);
+	transition:
+		transform 300ms var(--ease-out),
+		opacity 300ms ease;
+}
+
+.card-under-1 {
+	z-index: 1;
+	transform: translateY(8px) scale(0.955);
+	opacity: 0.8;
+}
+
+.card-under-2 {
+	z-index: 0;
+	transform: translateY(16px) scale(0.91);
+	opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.card-correct {
+		animation: none;
+	}
+
+	.card-under {
+		transition: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pressable,
+	.pressable:active {
+		transition: none;
+		transform: none;
+	}
+
+	.screen-enter,
+	.shake,
+	.flame-lit,
+	.spark {
+		animation: none;
+	}
+
+	/* Keep the fade, drop the movement. */
+	.feedback-enter,
+	.pop-in,
+	.rise-in,
+	.stagger > * {
+		animation-name: fadeOnly;
+	}
+
+	.app-screen {
+		transition: none;
+	}
+}
+
+@keyframes fadeOnly {
+	from {
+		opacity: 0;
+	}
+}
