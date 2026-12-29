@@ -1,10 +1,20 @@
 /**
  * Weekly practice summary cron endpoint.
  *
- * Invoked hourly by `.github/workflows/cron-weekly-summary.yml`.
- * Finds users whose preferred reminder day + hour (stored in UTC) match
- * the current UTC day + hour, and who haven't received an email in the
- * last 6 days (guard against duplicate sends).
+ * Invoked hourly by `.github/workflows/cron-weekly-summary.yml` (in practice
+ * every few hours: GitHub delays scheduled runs). A user is due when one of
+ * their preferred day + hour slots (stored in UTC) has started and has not
+ * been answered by a send; a slot stays open for two more days, so a late
+ * trigger or the daily limit delays a summary instead of dropping it. The
+ * rules live in `./schedule.ts`.
+ *
+ * Two limits keep the volume inside the email provider's daily quota:
+ *   - Only users who practised in the last 28 days (or signed up in that
+ *     time) are written to. Everyone is opted in by default, so without this
+ *     most of each run was "you didn't practise" to long-gone accounts.
+ *   - At most `WEEKLY_SUMMARY_DAILY_LIMIT` summaries go out per rolling 24
+ *     hours (default 60), most recently active users first; the rest are
+ *     held for a later run.
  *
  * Sends a personalised summary via Resend with:
  *   - Total exercises completed this week
@@ -27,18 +37,48 @@ import { chunk, resolveUserEmails } from '$lib/server/auth-users';
 import { escapeHtml } from '$lib/server/escape-html';
 import { isRecord } from '$lib/utils/is-record';
 import {
-	BatchQueryError,
 	IN_FILTER_CHUNK,
 	fetchAllRows,
 	sendKeyedEmailBatches,
 	toRecordArray,
 	type KeyedEmail
 } from '../cron-helpers';
+import {
+	ACTIVE_WINDOW_DAYS,
+	COOLDOWN_MS,
+	DAILY_WINDOW_MS,
+	applyDailyLimit,
+	dateDaysAgo,
+	isRecentlyActive,
+	isSummaryDue,
+	openSlotWeekdays,
+	parseDailyLimit
+} from './schedule';
 import type { RequestHandler } from './$types';
 
 interface EligibleUser {
 	id: string;
 	display_name: string | null;
+	/** When the account was created, or null if the value could not be read. */
+	createdAt: Date | null;
+}
+
+/** A due, active user with an address, ready to be ranked against the daily limit. */
+interface Candidate {
+	id: string;
+	display_name: string | null;
+	email: string;
+	lastPracticeDate: string | null;
+}
+
+function parseDate(value: unknown): Date | null {
+	if (typeof value !== 'string') return null;
+	const date = new Date(value);
+	return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function isWeekdayList(value: unknown): value is number[] {
+	return Array.isArray(value) && value.every((d) => typeof d === 'number');
 }
 
 interface ProgressRow {
@@ -48,6 +88,7 @@ interface ProgressRow {
 
 interface SessionRow {
 	user_id: string;
+	session_date: string;
 	questions_attempted: number;
 	questions_correct: number;
 }
@@ -216,20 +257,22 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const now = new Date();
 	const currentDayUtc = now.getUTCDay(); // 0 = Sunday
 	const currentHourUtc = now.getUTCHours();
-	// 20-hour cooldown supports daily-cadence users without double-sending
-	// within the same UTC day. Long enough to skip the same-day catch-up window;
-	// short enough that consecutive scheduled days both fire.
-	const cooldownStart = new Date(now.getTime() - 20 * 60 * 60 * 1000);
+	const cooldownStart = new Date(now.getTime() - COOLDOWN_MS);
+	const dailyLimit = parseDailyLimit(privateEnv.WEEKLY_SUMMARY_DAILY_LIMIT);
 
+	// Users with a slot that may still be open (today or a catch-up day) and
+	// no send inside the cooldown. Whether a slot really is due depends on its
+	// hour and the last send, which `isSummaryDue` settles per user.
 	let profiles: EligibleUser[];
 	try {
 		const rows = await fetchAllRows('profiles', (from, to) =>
 			adminClient
 				.from('profiles')
-				.select('id, display_name')
+				.select(
+					'id, display_name, reminder_days, reminder_hour_utc, last_weekly_email_at, created_at'
+				)
 				.eq('email_reminders', true)
-				.contains('reminder_days', [currentDayUtc])
-				.lte('reminder_hour_utc', currentHourUtc)
+				.overlaps('reminder_days', openSlotWeekdays(now))
 				.or(`last_weekly_email_at.is.null,last_weekly_email_at.lt.${cooldownStart.toISOString()}`)
 				.order('id')
 				.range(from, to)
@@ -237,9 +280,20 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		profiles = [];
 		for (const p of rows) {
 			if (typeof p.id !== 'string') continue;
-			if (typeof p.display_name === 'string' || p.display_name === null) {
-				profiles.push({ id: p.id, display_name: p.display_name });
-			}
+			if (typeof p.display_name !== 'string' && p.display_name !== null) continue;
+			if (!isWeekdayList(p.reminder_days) || typeof p.reminder_hour_utc !== 'number') continue;
+			const createdAt = parseDate(p.created_at);
+			const due = isSummaryDue(
+				{
+					reminderDays: p.reminder_days,
+					reminderHourUtc: p.reminder_hour_utc,
+					lastSentAt: parseDate(p.last_weekly_email_at),
+					createdAt
+				},
+				now
+			);
+			if (!due) continue;
+			profiles.push({ id: p.id, display_name: p.display_name, createdAt });
 		}
 	} catch (err: unknown) {
 		console.error('weekly-summary: failed to query profiles', err);
@@ -250,17 +304,25 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		console.log(
 			`weekly-summary: day=${currentDayUtc} hour=${currentHourUtc} eligible=0 (no users matched filter)`
 		);
-		return json({ ok: true, eligible: 0, sent: 0, failed: 0 });
+		return json({
+			ok: true,
+			eligible: 0,
+			sent: 0,
+			failed: 0,
+			without_email: 0,
+			skipped_inactive: 0,
+			held_for_daily_limit: 0
+		});
 	}
 
-	const weekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-	const weekStartStr = weekStart.toISOString().slice(0, 10);
+	const weekStartStr = dateDaysAgo(now, 7);
+	const activeSinceStr = dateDaysAgo(now, ACTIVE_WINDOW_DAYS);
 
-	// Progress and this week's sessions, a chunk of users at a time. If either
-	// read fails for a chunk, its users are set aside: an empty result from a
-	// failed query looks exactly like "didn't practise", and must not be
-	// emailed as that.
-	const progressByUser = new Map<string, ProgressRow>();
+	// Practice days over the active window, a chunk of users at a time: the
+	// last seven days are the summary, the whole window says who is still
+	// active. If a read fails for a chunk, its users are set aside: an empty
+	// result from a failed query looks exactly like "didn't practise", and
+	// must be neither emailed as that nor counted as inactive.
 	const sessionsByUser = new Map<string, SessionRow[]>();
 	const unreadableUsers = new Set<string>();
 
@@ -269,31 +331,21 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		IN_FILTER_CHUNK
 	)) {
 		try {
-			const [progressResult, sessionRows] = await Promise.all([
-				// At most one row per user, so a chunk never needs paging.
-				adminClient.from('user_progress').select('user_id, level, case_scores').in('user_id', ids),
-				// Up to eight rows per user: page past the 1,000-row cap.
-				fetchAllRows('practice_sessions', (from, to) =>
-					adminClient
-						.from('practice_sessions')
-						.select('user_id, questions_attempted, questions_correct')
-						.in('user_id', ids)
-						.gte('session_date', weekStartStr)
-						.order('user_id')
-						.order('session_date')
-						.range(from, to)
-				)
-			]);
-			if (progressResult.error) throw new BatchQueryError('user_progress', progressResult.error);
-
-			for (const r of toRecordArray(progressResult.data)) {
-				if (typeof r.user_id !== 'string' || typeof r.level !== 'string') continue;
-				if (!isRecord(r.case_scores)) continue;
-				progressByUser.set(r.user_id, { level: r.level, case_scores: r.case_scores });
-			}
+			// Up to a row per user per day: page past the 1,000-row cap.
+			const sessionRows = await fetchAllRows('practice_sessions', (from, to) =>
+				adminClient
+					.from('practice_sessions')
+					.select('user_id, session_date, questions_attempted, questions_correct')
+					.in('user_id', ids)
+					.gte('session_date', activeSinceStr)
+					.order('user_id')
+					.order('session_date')
+					.range(from, to)
+			);
 			for (const r of sessionRows) {
 				if (
 					typeof r.user_id !== 'string' ||
+					typeof r.session_date !== 'string' ||
 					typeof r.questions_attempted !== 'number' ||
 					typeof r.questions_correct !== 'number'
 				) {
@@ -302,19 +354,32 @@ export const POST: RequestHandler = async ({ request, url }) => {
 				const existing = sessionsByUser.get(r.user_id) ?? [];
 				existing.push({
 					user_id: r.user_id,
+					session_date: r.session_date,
 					questions_attempted: r.questions_attempted,
 					questions_correct: r.questions_correct
 				});
 				sessionsByUser.set(r.user_id, existing);
 			}
 		} catch (err: unknown) {
-			const table = err instanceof BatchQueryError ? err.table : 'practice data';
-			console.error(`weekly-summary: failed to query ${table} for ${ids.length} users`, err);
+			console.error(
+				`weekly-summary: failed to query practice_sessions for ${ids.length} users`,
+				err
+			);
 			for (const id of ids) unreadableUsers.add(id);
 		}
 	}
 
+	/** The latest practice day inside the active window, or null. Rows arrive oldest first. */
+	const lastPracticeDate = (userId: string): string | null =>
+		sessionsByUser.get(userId)?.at(-1)?.session_date ?? null;
+
+	// Drop users who have gone quiet. They are not stamped: the day they
+	// practise again while a slot is open, they are due again.
 	const readableProfiles = profiles.filter((p) => !unreadableUsers.has(p.id));
+	const activeProfiles = readableProfiles.filter((p) =>
+		isRecentlyActive(lastPracticeDate(p.id), p.createdAt, now)
+	);
+	const skippedInactive = readableProfiles.length - activeProfiles.length;
 
 	// Email addresses for exactly the users who can be sent a summary. The
 	// lookup leaves out ids it could not resolve; when it resolves nobody, or
@@ -323,42 +388,101 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	try {
 		emailByUser = await resolveUserEmails(
 			adminClient,
-			readableProfiles.map((p) => p.id)
+			activeProfiles.map((p) => p.id)
 		);
 	} catch (err: unknown) {
 		console.error('weekly-summary: failed to resolve user emails', err);
 		return json({ error: 'Failed to resolve user emails' }, { status: 500 });
 	}
-	if (readableProfiles.length > 0 && emailByUser.size === 0) {
-		console.error(`weekly-summary: no email resolved for ${readableProfiles.length} users`);
+	if (activeProfiles.length > 0 && emailByUser.size === 0) {
+		console.error(`weekly-summary: no email resolved for ${activeProfiles.length} users`);
 		return json({ error: 'Failed to resolve user emails' }, { status: 500 });
+	}
+
+	const candidates: Candidate[] = [];
+	let withoutEmail = 0;
+	for (const profile of activeProfiles) {
+		const email = emailByUser.get(profile.id);
+		if (!email) {
+			withoutEmail++;
+			continue;
+		}
+		candidates.push({
+			id: profile.id,
+			display_name: profile.display_name,
+			email,
+			lastPracticeDate: lastPracticeDate(profile.id)
+		});
+	}
+
+	// The daily limit, counted over the summaries already stamped in the last
+	// 24 hours. Without a count the run cannot know how much room is left, so
+	// it stops rather than risk the account's whole daily quota.
+	let sentInWindow = 0;
+	if (candidates.length > 0) {
+		const { count, error: countError } = await adminClient
+			.from('profiles')
+			.select('id', { count: 'exact', head: true })
+			.gt('last_weekly_email_at', new Date(now.getTime() - DAILY_WINDOW_MS).toISOString());
+		if (countError || count === null) {
+			console.error('weekly-summary: failed to count recent sends', countError);
+			return json({ error: 'Failed to count recent sends' }, { status: 500 });
+		}
+		sentInWindow = count;
+	}
+	const { send, held } = applyDailyLimit(candidates, dailyLimit, sentInWindow);
+	if (held.length > 0) {
+		console.warn(
+			`weekly-summary: daily limit of ${dailyLimit} reached (${sentInWindow} sent in the last 24h); holding ${held.length} summaries for a later run`
+		);
+	}
+
+	// Level and case scores, for the users being sent to only. A failed read
+	// sets its users aside like a failed session read does.
+	const progressByUser = new Map<string, ProgressRow>();
+	for (const ids of chunk(
+		send.map((c) => c.id),
+		IN_FILTER_CHUNK
+	)) {
+		// At most one row per user, so a chunk never needs paging.
+		const { data, error } = await adminClient
+			.from('user_progress')
+			.select('user_id, level, case_scores')
+			.in('user_id', ids);
+		if (error) {
+			console.error(`weekly-summary: failed to query user_progress for ${ids.length} users`, error);
+			for (const id of ids) unreadableUsers.add(id);
+			continue;
+		}
+		for (const r of toRecordArray(data)) {
+			if (typeof r.user_id !== 'string' || typeof r.level !== 'string') continue;
+			if (!isRecord(r.case_scores)) continue;
+			progressByUser.set(r.user_id, { level: r.level, case_scores: r.case_scores });
+		}
 	}
 
 	// Build one email per user, keyed by profile id.
 	const queue: KeyedEmail[] = [];
-	let withoutEmail = 0;
-	for (const profile of readableProfiles) {
-		const userEmail = emailByUser.get(profile.id);
-		if (!userEmail) {
-			withoutEmail++;
-			continue;
-		}
+	for (const candidate of send) {
+		if (unreadableUsers.has(candidate.id)) continue;
 
-		const progress = progressByUser.get(profile.id);
-		const weeklyStats = computeWeeklyStats(sessionsByUser.get(profile.id) ?? []);
-		const unsubscribeUrl = await buildUnsubscribeUrl(siteOrigin, profile.id, cronSecret);
+		const progress = progressByUser.get(candidate.id);
+		const weeklyStats = computeWeeklyStats(
+			(sessionsByUser.get(candidate.id) ?? []).filter((s) => s.session_date >= weekStartStr)
+		);
+		const unsubscribeUrl = await buildUnsubscribeUrl(siteOrigin, candidate.id, cronSecret);
 
 		queue.push({
-			key: profile.id,
+			key: candidate.id,
 			email: {
 				from: fromAddress,
-				to: [userEmail],
+				to: [candidate.email],
 				subject:
 					weeklyStats.totalAttempts > 0
 						? `Your weekly Skloňuj summary — ${weeklyStats.overallAccuracy}% accuracy`
 						: 'Your weekly Skloňuj reminder — time to practice!',
 				html: buildEmailHtml(
-					profile.display_name ?? 'there',
+					candidate.display_name ?? 'there',
 					weeklyStats,
 					computeWeakestCases(progress?.case_scores ?? {}),
 					progress?.level ?? 'A1',
@@ -377,7 +501,8 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const sentProfileIds = queue.map((job) => job.key).filter((id) => !outcome.failedKeys.has(id));
 
 	// Update last_weekly_email_at for everyone who was actually sent an email,
-	// in one batched update (chunked to keep the `.in()` list URL-safe).
+	// in one batched update (chunked to keep the `.in()` list URL-safe). The
+	// stamp is also what the daily limit counts.
 	for (const ids of chunk(sentProfileIds, IN_FILTER_CHUNK)) {
 		const { error: stampError } = await adminClient
 			.from('profiles')
@@ -390,7 +515,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 
 	const failed = outcome.failed + unreadableUsers.size;
 	console.log(
-		`weekly-summary: day=${currentDayUtc} hour=${currentHourUtc} eligible=${profiles.length} sent=${outcome.sent} failed=${failed} unreadable=${unreadableUsers.size} without_email=${withoutEmail}`
+		`weekly-summary: day=${currentDayUtc} hour=${currentHourUtc} eligible=${profiles.length} sent=${outcome.sent} failed=${failed} unreadable=${unreadableUsers.size} without_email=${withoutEmail} skipped_inactive=${skippedInactive} held_for_daily_limit=${held.length}`
 	);
 
 	return json({
@@ -398,6 +523,8 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		eligible: profiles.length,
 		sent: outcome.sent,
 		failed,
-		without_email: withoutEmail
+		without_email: withoutEmail,
+		skipped_inactive: skippedInactive,
+		held_for_daily_limit: held.length
 	});
 };
