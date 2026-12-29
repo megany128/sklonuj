@@ -16,6 +16,10 @@
  *     hours (default 60), most recently active users first; the rest are
  *     held for a later run.
  *
+ * The limit is read before sending and only stamped after, so two runs at
+ * once could both spend the same room. The workflow's `concurrency` group
+ * runs them one at a time; keep it if the trigger ever moves.
+ *
  * Sends a personalised summary via Resend with:
  *   - Total exercises completed this week
  *   - Overall accuracy
@@ -48,11 +52,13 @@ import {
 	COOLDOWN_MS,
 	DAILY_WINDOW_MS,
 	applyDailyLimit,
+	countSendsInWindow,
 	dateDaysAgo,
 	isRecentlyActive,
 	isSummaryDue,
 	openSlotWeekdays,
-	parseDailyLimit
+	parseDailyLimit,
+	type RecentSend
 } from './schedule';
 import type { RequestHandler } from './$types';
 
@@ -415,20 +421,34 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		});
 	}
 
-	// The daily limit, counted over the summaries already stamped in the last
-	// 24 hours. Without a count the run cannot know how much room is left, so
-	// it stops rather than risk the account's whole daily quota.
+	// The daily limit, counted from the summaries stamped in the last 24 hours.
+	// Without a count the run cannot know how much room is left, so it stops
+	// rather than risk the account's whole daily quota.
 	let sentInWindow = 0;
 	if (candidates.length > 0) {
-		const { count, error: countError } = await adminClient
-			.from('profiles')
-			.select('id', { count: 'exact', head: true })
-			.gt('last_weekly_email_at', new Date(now.getTime() - DAILY_WINDOW_MS).toISOString());
-		if (countError || count === null) {
-			console.error('weekly-summary: failed to count recent sends', countError);
+		const windowStart = new Date(now.getTime() - DAILY_WINDOW_MS).toISOString();
+		try {
+			const rows = await fetchAllRows('profiles', (from, to) =>
+				adminClient
+					.from('profiles')
+					.select('id, reminder_days, last_weekly_email_at')
+					.gt('last_weekly_email_at', windowStart)
+					.order('id')
+					.range(from, to)
+			);
+			const recent: RecentSend[] = [];
+			for (const r of rows) {
+				const sentAt = parseDate(r.last_weekly_email_at);
+				if (sentAt === null) continue;
+				// An unreadable schedule is counted as one that can repeat.
+				const reminderDayCount = isWeekdayList(r.reminder_days) ? r.reminder_days.length : 7;
+				recent.push({ sentAt, reminderDayCount });
+			}
+			sentInWindow = countSendsInWindow(recent, now);
+		} catch (err: unknown) {
+			console.error('weekly-summary: failed to count recent sends', err);
 			return json({ error: 'Failed to count recent sends' }, { status: 500 });
 		}
-		sentInWindow = count;
 	}
 	const { send, held } = applyDailyLimit(candidates, dailyLimit, sentInWindow);
 	if (held.length > 0) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	DEFAULT_DAILY_LIMIT,
 	applyDailyLimit,
+	countSendsInWindow,
 	dateDaysAgo,
 	isRecentlyActive,
 	isSummaryDue,
@@ -135,6 +136,31 @@ describe('applyDailyLimit', () => {
 	it('sends nothing when the last 24 hours already used the limit', () => {
 		expect(applyDailyLimit(candidates, 60, 225).send).toEqual([]);
 		expect(applyDailyLimit(candidates, 0, 0).held).toHaveLength(4);
+	});
+});
+
+describe('countSendsInWindow', () => {
+	const now = utc('2026-12-29T15:00');
+
+	it('counts one send per stamp for single-day schedules', () => {
+		const recent = [
+			{ sentAt: utc('2026-12-28T20:31'), reminderDayCount: 1 },
+			{ sentAt: utc('2026-12-29T14:05'), reminderDayCount: 1 }
+		];
+		expect(countSendsInWindow(recent, now)).toBe(2);
+	});
+
+	it('counts a fresh stamp of a multi-day user twice: it may have replaced one still in the window', () => {
+		// Sent Monday 18:00 and again Tuesday 14:05; only the second stamp is left.
+		expect(
+			countSendsInWindow([{ sentAt: utc('2026-12-29T14:05'), reminderDayCount: 7 }], now)
+		).toBe(2);
+	});
+
+	it('counts an older stamp of a multi-day user once: an earlier send has left the window', () => {
+		expect(
+			countSendsInWindow([{ sentAt: utc('2026-12-29T10:00'), reminderDayCount: 7 }], now)
+		).toBe(1);
 	});
 });
 

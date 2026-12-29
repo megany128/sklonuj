@@ -122,6 +122,32 @@ export function isRecentlyActive(
 	);
 }
 
+/** One user's latest summary inside the daily window. */
+export interface RecentSend {
+	sentAt: Date;
+	/** How many weekdays the user has chosen. */
+	reminderDayCount: number;
+}
+
+/**
+ * Summaries sent in the daily window, counted from the stamps of the last 24
+ * hours. A stamp is only a user's latest send: someone with more than one
+ * reminder day can be sent a second summary once the cooldown has passed, and
+ * that overwrites the stamp of a first one still inside the window. A second
+ * send can only be newer than `DAILY_WINDOW_MS - COOLDOWN_MS`, so every such
+ * stamp of a multi-day user counts as two. This can count one too many, never
+ * one too few.
+ */
+export function countSendsInWindow(recent: readonly RecentSend[], now: Date): number {
+	const repeatSince = now.getTime() - (DAILY_WINDOW_MS - COOLDOWN_MS);
+	let total = 0;
+	for (const send of recent) {
+		const mayHideEarlierSend = send.reminderDayCount > 1 && send.sentAt.getTime() > repeatSince;
+		total += mayHideEarlierSend ? 2 : 1;
+	}
+	return total;
+}
+
 export interface SummaryCandidate {
 	id: string;
 	/** `YYYY-MM-DD` of the latest practice day, or null if none in the window. */
