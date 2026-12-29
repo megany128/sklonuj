@@ -6,6 +6,13 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch: # Allow manual trigger from GitHub UI
 
+# One run at a time. The endpoint reads how much of the daily email limit is
+# left before it sends, so a manual run overlapping a scheduled one could
+# spend the same room twice and mail the same users twice.
+concurrency:
+  group: weekly-summary
+  cancel-in-progress: false
+
 jobs:
   weekly-summary:
     name: Send weekly practice summaries
