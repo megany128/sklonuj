@@ -12,20 +12,26 @@ import {
 	truncateCellSchedule
 } from '$lib/engine/spacing';
 import {
+	cellsRejected,
 	isScoreEntry,
+	laterSession,
 	mergeScoreRecords,
 	mergeStreak,
 	parseDateOnly,
 	sessionBoundsViolation,
+	syncProgressArgs,
 	validateStreak,
+	type Level,
 	type ScoresRecord,
-	type StreakPayload
+	type StreakPayload,
+	type ValidatedProgress
 } from './sync-rules';
 
-type Level = 'A1' | 'A2' | 'B1' | 'B2';
 const VALID_LEVELS: ReadonlySet<string> = new Set<string>(['A1', 'A2', 'B1', 'B2']);
-// lemmaScores grows with lemmas × case × number and cellSchedule adds up to
-// ~600 cells on top, so a heavy learner's payload passes 100KB.
+// The client sends only the scores and cells that changed since its last
+// sync (engine/sync-delta.ts), a few hundred bytes. The cap leaves room for a
+// first upload of everything a guest practised before signing up, and for
+// tabs still running the older client, which sends the whole progress.
 const MAX_REQUEST_BYTES = 256 * 1024; // 256KB
 
 function isValidLevel(value: unknown): value is Level {
@@ -76,17 +82,6 @@ function isValidIsoDateString(value: unknown): value is string {
 
 function isValidDateOnly(value: unknown): value is string {
 	return typeof value === 'string' && !Number.isNaN(parseDateOnly(value));
-}
-
-interface ValidatedProgress {
-	level: Level;
-	caseScores: ScoresRecord;
-	paradigmScores: ScoresRecord;
-	lemmaScores: ScoresRecord;
-	/** null when the client sent no schedule: leave the stored column untouched. */
-	cellSchedule: CellSchedule | null;
-	lastSession: string;
-	longestStreak: number;
 }
 
 /**
@@ -353,16 +348,6 @@ async function upsertSessions(
 	return null;
 }
 
-/** The later of two `last_session` timestamps; empty or unparsable ones lose. */
-function laterSession(stored: unknown, incoming: string): string {
-	if (typeof stored !== 'string' || stored === '') return incoming;
-	if (incoming === '') return stored;
-	const storedMs = Date.parse(stored);
-	const incomingMs = Date.parse(incoming);
-	if (Number.isNaN(storedMs)) return incoming;
-	return storedMs > incomingMs ? stored : incoming;
-}
-
 const PROGRESS_MERGE_COLUMNS =
 	'longest_answer_streak, last_session, case_scores, paradigm_scores, lemma_scores';
 const STREAK_MERGE_COLUMNS = 'current_streak, longest_streak, last_practice_date';
@@ -371,22 +356,72 @@ interface ProgressOutcome {
 	/** A message for a 500, or null when everything that had to be stored was. */
 	error: string | null;
 	deckSaved: boolean;
+	/**
+	 * True when `sync_progress` stored it, merged under the row lock. The
+	 * older path can still lose a score to a sync from another device landing
+	 * in the same few milliseconds, which only a later full upload repairs,
+	 * so the client is told which one it got.
+	 */
+	merged: boolean;
 }
 
 /**
- * Everything that lives on the user's `user_progress` row: scores, level and
- * streaks (one read, one upsert), then the spacing schedule and deck totals,
- * each merged by its own row-locking function.
+ * How long a database without `sync_progress` (migration 047) is taken at
+ * its word before the function is tried again, so every sync before the
+ * migration does not pay for a call that is known to fail.
+ */
+const SYNC_PROGRESS_RETRY_MS = 5 * 60_000;
+let syncProgressMissingUntil = 0;
+
+/**
+ * Everything that lives on the user's `user_progress` row: scores, level,
+ * streaks, the spacing schedule and deck totals, in one call.
  *
  * Nothing is written wholesale from the client. A tab that has been open
  * since before another device practised sends stale totals, so every field
  * is combined with the stored row: scores per key (more attempts wins), the
- * streaks by MAX / latest practice date, `last_session` by the later time.
- * The read and the upsert are two statements, so two syncs landing within
- * the same few milliseconds can still interleave; what this closes is the
- * minutes-to-days window of a stale tab.
+ * streaks by MAX / latest practice date, `last_session` by the later time,
+ * the schedule per cell and the deck totals per deck. `sync_progress` does
+ * all of it under one row lock and writes only the columns that change, so
+ * a client may send just the keys that changed since its last sync.
+ *
+ * A database that does not have the function yet gets the same merges the
+ * old way, in four requests (`syncUserProgressInSteps`).
  */
 async function syncUserProgress(
+	supabase: App.Locals['supabase'],
+	userId: string,
+	progress: ValidatedProgress | null,
+	streak: StreakPayload | null,
+	deckProgress: ReturnType<typeof sanitizeDeckProgress>
+): Promise<ProgressOutcome> {
+	const hasDecks = Object.keys(deckProgress).length > 0;
+	if (progress === null && streak === null && !hasDecks) {
+		return { error: null, deckSaved: false, merged: true };
+	}
+	if (Date.now() >= syncProgressMissingUntil) {
+		const { error } = await supabase.rpc(
+			'sync_progress',
+			syncProgressArgs(progress, streak, hasDecks ? deckProgress : null)
+		);
+		if (!error) return { error: null, deckSaved: hasDecks, merged: true };
+		if (!isMissingFunctionError(error)) {
+			console.error('sync: sync_progress failed', error);
+			return { error: 'Failed to update user progress', deckSaved: false, merged: false };
+		}
+		syncProgressMissingUntil = Date.now() + SYNC_PROGRESS_RETRY_MS;
+	}
+	return syncUserProgressInSteps(supabase, userId, progress, streak, deckProgress);
+}
+
+/**
+ * Before migration 047 only: one read and one upsert for scores, level and
+ * streaks, then the spacing schedule and deck totals, each merged by its own
+ * row-locking function. The read and the upsert are two statements, so two
+ * syncs landing within the same few milliseconds can still interleave; what
+ * this closes is the minutes-to-days window of a stale tab.
+ */
+async function syncUserProgressInSteps(
 	supabase: App.Locals['supabase'],
 	userId: string,
 	progress: ValidatedProgress | null,
@@ -406,7 +441,7 @@ async function syncUserProgress(
 		if (existingError) {
 			// Without the stored row the upsert could wind the account back;
 			// fail instead — the client retries on its next result.
-			return { error: 'Failed to read existing user progress', deckSaved: false };
+			return { error: 'Failed to read existing user progress', deckSaved: false, merged: false };
 		}
 		const existing: unknown = data;
 		const stored = isRecord(existing) ? existing : null;
@@ -444,7 +479,7 @@ async function syncUserProgress(
 					{ onConflict: 'user_id' }
 				);
 			if (updateError) {
-				return { error: 'Failed to update user progress', deckSaved: false };
+				return { error: 'Failed to update user progress', deckSaved: false, merged: false };
 			}
 		}
 	}
@@ -481,9 +516,9 @@ async function syncUserProgress(
 		}
 	}
 	if (cellResult !== null && cellResult.error) {
-		return { error: 'Failed to merge cell schedule', deckSaved };
+		return { error: 'Failed to merge cell schedule', deckSaved, merged: false };
 	}
-	return { error: null, deckSaved };
+	return { error: null, deckSaved, merged: false };
 }
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -634,5 +669,18 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ error: failure }, { status: 500 });
 	}
 
-	return json({ ok: true, deckSaved: progressOutcome.deckSaved, sessionsSkipped });
+	// `progressMerged` and `cellsRejected` tell the client how much of what it
+	// sent the account now holds for good: it stops resending scores only
+	// after a locked merge, and cells only when none of them was turned away.
+	const rawProgressBody = body['progress'];
+	return json({
+		ok: true,
+		deckSaved: progressOutcome.deckSaved,
+		sessionsSkipped,
+		progressMerged: progressOutcome.merged,
+		cellsRejected:
+			progress !== null &&
+			isRecord(rawProgressBody) &&
+			cellsRejected(rawProgressBody['cellSchedule'], progress.cellSchedule)
+	});
 };

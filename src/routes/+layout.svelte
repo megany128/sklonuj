@@ -28,7 +28,9 @@
 	import { syncStreakToSupabase, loadStreakFromSupabase } from '$lib/engine/streak';
 	import { syncMistakesToSupabase, loadMistakesFromSupabase } from '$lib/engine/mistakes';
 	import { getGuestSessions, clearGuestSessions } from '$lib/engine/guest-sessions';
-	import { syncDeckProgress } from '$lib/engine/deck-progress';
+	import { isMissingFunctionError, syncDeckProgress } from '$lib/engine/deck-progress';
+	import { progressSyncPayload } from '$lib/engine/sync-delta';
+	import { syncProgressArgs } from './api/sync/sync-rules';
 	import { clearGuestId } from '$lib/engine/guest-id';
 	import { addPracticeDays } from '$lib/engine/achievements';
 	import type { SupabaseClient } from '@supabase/supabase-js';
@@ -256,14 +258,39 @@
 	/**
 	 * Save a reconciled progress to the account's row. Only called when the
 	 * reconcile produced something the row does not already hold, so an
-	 * ordinary page load writes nothing. `rowExists` false uploads a first row.
+	 * ordinary page load writes nothing. `known` is the row the reconcile
+	 * started from, or null when the account has none yet.
+	 *
+	 * The save is a merge under the row lock (sync_progress, migration 047)
+	 * of just the scores and cells the row lacks, never a write of whole
+	 * columns: a device that is practising at this moment has synced answers
+	 * since the row was read, and it sends each change only once, so
+	 * overwriting them here would lose them.
 	 */
 	async function persistReconciledProgress(
 		client: SupabaseClient,
 		userId: string,
 		merged: Progress,
-		rowExists: boolean
+		known: Progress | null
 	): Promise<void> {
+		const { error: mergeError } = await client.rpc(
+			'sync_progress',
+			syncProgressArgs(progressSyncPayload(merged, known), null, null)
+		);
+		if (!mergeError) {
+			markAccountHoldsLocalProgress(userId);
+			return;
+		}
+		if (!isMissingFunctionError(mergeError)) {
+			console.error(
+				'Failed to save reconciled progress; the next sync sends it again:',
+				mergeError
+			);
+			return;
+		}
+
+		// A database without sync_progress: write the columns, then the cells
+		// through their own locked merge.
 		const row = {
 			level: merged.level,
 			case_scores: merged.caseScores,
@@ -273,18 +300,17 @@
 			longest_answer_streak: merged.longestStreak,
 			updated_at: new Date().toISOString()
 		};
-		const { error } = rowExists
-			? await client.from('user_progress').update(row).eq('user_id', userId)
-			: await client
-					.from('user_progress')
-					.upsert({ user_id: userId, ...row }, { onConflict: 'user_id' });
+		const { error } =
+			known !== null
+				? await client.from('user_progress').update(row).eq('user_id', userId)
+				: await client
+						.from('user_progress')
+						.upsert({ user_id: userId, ...row }, { onConflict: 'user_id' });
 		if (error) {
 			console.error('Failed to save reconciled progress; the next sync sends it again:', error);
 		} else {
 			markAccountHoldsLocalProgress(userId);
 		}
-		// The cells go through the locked per-cell merge like every other write
-		// of the schedule, never a wholesale column write.
 		await mergeRemoteCells(client, merged.cellSchedule ?? {});
 	}
 
@@ -345,7 +371,12 @@
 			const outcome = reconcileProgressOnLoad(mergedUserId, serverProgress);
 			// Most loads change nothing: skip the row update and the RPC then.
 			if (outcome.needsWrite) {
-				void persistReconciledProgress(initSupabase, mergedUserId, outcome.progress, true);
+				void persistReconciledProgress(
+					initSupabase,
+					mergedUserId,
+					outcome.progress,
+					serverProgress
+				);
 			}
 			lastMergedUserId = mergedUserId;
 			posthog.identify(mergedUserId);
@@ -413,12 +444,7 @@
 						const outcome = reconcileProgressForUser(userId, remoteProgress);
 						lastMergedUserId = userId;
 						if (outcome.needsWrite && !rowUnreadable) {
-							await persistReconciledProgress(
-								supabase,
-								userId,
-								outcome.progress,
-								remoteProgress !== null
-							);
+							await persistReconciledProgress(supabase, userId, outcome.progress, remoteProgress);
 						}
 
 						posthog.identify(userId);

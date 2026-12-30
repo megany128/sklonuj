@@ -36,6 +36,8 @@ const { setLevel } = await import('$lib/engine/progress');
 
 /** Bodies of every POST the page made to /api/sync, in order. */
 let syncPosts: Record<string, unknown>[] = [];
+/** What the stubbed endpoint answers a POST with. */
+let syncReply: Record<string, unknown> = {};
 const realFetch = window.fetch.bind(window);
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -86,13 +88,15 @@ describe('signed-in sync batching', () => {
 		localStorage.setItem('sklonuj_level_settings', JSON.stringify({ A1: typedOnly }));
 		setLevel('A1');
 		syncPosts = [];
+		// The endpoint's answer once sync_progress (migration 047) is installed.
+		syncReply = { ok: true, progressMerged: true, cellsRejected: false };
 		vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 			const url = requestUrl(input);
 			if (!url.includes('/api/sync')) return realFetch(input, init);
 			if (init?.method !== 'POST') return Promise.resolve(jsonResponse({ todaySession: null }));
 			const parsed: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : null;
 			if (isRecord(parsed)) syncPosts.push(parsed);
-			return Promise.resolve(jsonResponse({ ok: true }));
+			return Promise.resolve(jsonResponse(syncReply));
 		});
 	});
 
@@ -131,6 +135,91 @@ describe('signed-in sync batching', () => {
 		// The timer was cancelled with the flush: no second copy later.
 		window.dispatchEvent(new Event('pagehide'));
 		expect(syncPosts).toHaveLength(1);
+	});
+
+	/** Progress the account has never been told about: fifty lemma scores. */
+	function seedUnsyncedProgress(): void {
+		const lemmaScores: Record<string, { attempts: number; correct: number }> = {};
+		for (let i = 0; i < 50; i++) lemmaScores[`slovo${i}_acc_sg`] = { attempts: 2, correct: 1 };
+		localStorage.setItem(
+			'sklonuj_progress',
+			JSON.stringify({
+				level: 'A1',
+				caseScores: { acc_sg: { attempts: 100, correct: 50 } },
+				paradigmScores: {},
+				lemmaScores,
+				cellSchedule: {},
+				lastSession: '2026-12-01T10:00:00.000Z',
+				longestStreak: 0
+			})
+		);
+		window.dispatchEvent(new StorageEvent('storage', { key: 'sklonuj_progress' }));
+	}
+
+	/** Two answers, each flushed at once; returns the `progress` of both requests. */
+	async function syncTwoAnswers(): Promise<Record<string, unknown>[]> {
+		await answerOneQuestion();
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(1);
+
+		// The reply has to land before the page knows what the account holds.
+		await wait(50);
+		await page.getByRole('button', { name: 'Next question' }).click();
+		const skip = page.getByRole('button', { name: 'Skip', exact: true });
+		await expect.element(skip).toBeInTheDocument();
+		await skip.click();
+		await expect.element(skip).not.toBeInTheDocument();
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(2);
+
+		return syncPosts.map((post) => {
+			const sent = post['progress'];
+			return isRecord(sent) ? sent : {};
+		});
+	}
+
+	function keyCount(value: unknown): number {
+		return isRecord(value) ? Object.keys(value).length : -1;
+	}
+
+	/** How many spacing cells this device holds (two answers can land in one cell). */
+	function localCellCount(): number {
+		const stored: unknown = JSON.parse(localStorage.getItem('sklonuj_progress') ?? '{}');
+		return isRecord(stored) ? keyCount(stored['cellSchedule']) : -1;
+	}
+
+	it('sends everything once, then only what the next answer changed', async () => {
+		seedUnsyncedProgress();
+		const [first, second] = await syncTwoAnswers();
+
+		expect(keyCount(first['lemmaScores'])).toBeGreaterThanOrEqual(50);
+		// One answer touches one lemma key, one case key and one cell.
+		expect(keyCount(second['lemmaScores'])).toBeLessThanOrEqual(1);
+		expect(keyCount(second['caseScores'])).toBe(1);
+		expect(keyCount(second['cellSchedule'])).toBe(1);
+		expect(second['level']).toBe('A1');
+	});
+
+	it('keeps sending everything while the server stores it without the row lock', async () => {
+		// The answer of a database that does not have sync_progress yet.
+		syncReply = { ok: true };
+		seedUnsyncedProgress();
+		const [first, second] = await syncTwoAnswers();
+
+		expect(keyCount(first['lemmaScores'])).toBeGreaterThanOrEqual(50);
+		expect(keyCount(second['lemmaScores'])).toBeGreaterThanOrEqual(50);
+		expect(keyCount(second['cellSchedule'])).toBe(localCellCount());
+	});
+
+	it('resends cells the server turned away, but not the scores it kept', async () => {
+		syncReply = { ok: true, progressMerged: true, cellsRejected: true };
+		seedUnsyncedProgress();
+		const [, second] = await syncTwoAnswers();
+
+		expect(keyCount(second['lemmaScores'])).toBeLessThanOrEqual(1);
+		// Every cell goes again: the first answer's was not accepted.
+		expect(localCellCount()).toBeGreaterThanOrEqual(1);
+		expect(keyCount(second['cellSchedule'])).toBe(localCellCount());
 	});
 
 	it('sends the pending answer when the page is left for another route', async () => {

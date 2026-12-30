@@ -142,6 +142,7 @@
 	import { paradigmRuleApplies } from '$lib/utils/paradigm-endings';
 	import { capitalizeSentence } from '$lib/utils/sentence-case';
 	import { getStreakForSync, recordPractice } from '$lib/engine/streak';
+	import { progressSyncPayload } from '$lib/engine/sync-delta';
 	import {
 		loadPronounBank,
 		loadPronounTemplates,
@@ -263,11 +264,22 @@
 	let sessionDirty = false;
 	/** Deck totals as last accepted by the server, so unchanged totals are not resent. */
 	let syncedDeckJson: string | null = null;
+	/**
+	 * What the account is known to hold: its row as the server loaded it, then
+	 * the progress of each sync the server accepted. Only what differs from it
+	 * is sent (see progressSyncPayload); null sends everything.
+	 */
+	let accountProgress: Progress | null = null;
+	/** Order of the sync `accountProgress` came from, so a late reply can't wind it back. */
+	let accountProgressSeq = 0;
+	let syncSeq = 0;
+	/** Bumped when the queue is dropped: replies to older requests no longer count. */
+	let syncGeneration = 0;
 
 	// Browsers cap keepalive request bodies at 64 KiB and reject bigger ones
-	// before they leave the page. lemmaScores grows with lemmas × case × number
-	// and cellSchedule adds up to ~600 cells, so a heavy learner's progress can
-	// pass the cap; send those without keepalive rather than never at all.
+	// before they leave the page. A sync carries only what changed, so it is
+	// far below that; the one that can pass it is a first upload of a large
+	// guest history, which goes without keepalive rather than never at all.
 	const KEEPALIVE_BODY_LIMIT = 60 * 1024;
 	function fitsKeepalive(body: string): boolean {
 		return new Blob([body]).size <= KEEPALIVE_BODY_LIMIT;
@@ -276,8 +288,8 @@
 	/**
 	 * Send everything that changed since the last sync in one request. Past
 	 * the keepalive cap the request may not survive an unload; the previous
-	 * flush is at most SYNC_INTERVAL_MS old, and the next visit resends the
-	 * full progress, so that is an acceptable best effort.
+	 * flush is at most SYNC_INTERVAL_MS old, and the next visit sends whatever
+	 * the account's row still lacks, so that is an acceptable best effort.
 	 */
 	function flushSync(): void {
 		if (syncTimer) {
@@ -288,17 +300,11 @@
 
 		const payload: Record<string, unknown> = {};
 		let deckJson: string | null = null;
+		let sentSnapshot: Progress | null = null;
 		if (progressDirty) {
 			const current: Progress = get(progress);
-			payload['progress'] = {
-				level: current.level,
-				caseScores: current.caseScores,
-				paradigmScores: current.paradigmScores,
-				lemmaScores: current.lemmaScores,
-				cellSchedule: current.cellSchedule,
-				lastSession: current.lastSession,
-				longestStreak: current.longestStreak
-			};
+			payload['progress'] = progressSyncPayload(current, accountProgress);
+			sentSnapshot = current;
 			const deck = loadDeckProgress();
 			const json = JSON.stringify(deck);
 			if (json !== syncedDeckJson) {
@@ -330,6 +336,8 @@
 		// keepalive lets the request complete through navigation and unload
 		// so the server doesn't see the connection get aborted mid-flight.
 		const syncedUserId = user.id;
+		const seq = ++syncSeq;
+		const generation = syncGeneration;
 		const request = fetch('/api/sync', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -339,11 +347,34 @@
 			.then(async (res) => {
 				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
 				if (sentProgress) markAccountHoldsLocalProgress(syncedUserId);
-				if (deckJson === null) return;
+				const parsed: unknown = await res.json().catch(() => null);
+				const reply = isRecord(parsed) ? parsed : {};
+				if (sentSnapshot !== null && generation === syncGeneration && seq > accountProgressSeq) {
+					if (reply['progressMerged'] !== true) {
+						// Stored without the row lock (a database that lacks
+						// sync_progress): a sync from another device at the same
+						// moment can still overwrite a score, and only a full
+						// upload repairs that, so keep sending everything.
+						accountProgress = null;
+					} else if (reply['cellsRejected'] === true) {
+						// Some cells were turned away (this device's clock runs
+						// ahead of the server's): the scores are held, the cells
+						// stay pending and go again with the next sync.
+						accountProgress = {
+							...sentSnapshot,
+							cellSchedule: accountProgress?.cellSchedule ?? {}
+						};
+					} else {
+						// The account now holds this snapshot (the server merges,
+						// so it holds at least this much): later syncs send only
+						// what differs.
+						accountProgress = sentSnapshot;
+					}
+					accountProgressSeq = seq;
+				}
 				// A failed deck merge doesn't fail the sync, so only the
 				// server's word that it stored them retires these totals.
-				const reply: unknown = await res.json();
-				if (isRecord(reply) && reply['deckSaved'] === true) syncedDeckJson = deckJson;
+				if (deckJson !== null && reply['deckSaved'] === true) syncedDeckJson = deckJson;
 			})
 			.catch(() => {
 				// Leave it for the next flush; the next answer schedules one. Totals
@@ -365,6 +396,10 @@
 		progressDirty = false;
 		sessionDirty = false;
 		syncedDeckJson = null;
+		// Nothing is known about the next learner's account yet.
+		accountProgress = null;
+		accountProgressSeq = syncSeq;
+		syncGeneration++;
 	}
 
 	function scheduleSync(): void {
@@ -2853,7 +2888,12 @@
 		// adopted, and local data stamped with another account is discarded,
 		// never merged. Read once; no reactive dependency on page.data here.
 		const serverProgress = progressFromSavedRow(page.data.savedProgress);
-		if (user && serverProgress) reconcileProgressOnLoad(user.id, serverProgress);
+		if (user && serverProgress) {
+			reconcileProgressOnLoad(user.id, serverProgress);
+			// The row as loaded is what the account holds; syncs send only what
+			// the local progress has on top of it.
+			accountProgress = serverProgress;
+		}
 
 		// Anonymous visitors get a persistent guest id (and cookie) so the global
 		// leaderboard can score them and window around them. Must precede the
