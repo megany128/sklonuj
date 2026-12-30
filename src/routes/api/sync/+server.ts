@@ -12,6 +12,7 @@ import {
 	truncateCellSchedule
 } from '$lib/engine/spacing';
 import {
+	cellsRejected,
 	isScoreEntry,
 	laterSession,
 	mergeScoreRecords,
@@ -355,6 +356,13 @@ interface ProgressOutcome {
 	/** A message for a 500, or null when everything that had to be stored was. */
 	error: string | null;
 	deckSaved: boolean;
+	/**
+	 * True when `sync_progress` stored it, merged under the row lock. The
+	 * older path can still lose a score to a sync from another device landing
+	 * in the same few milliseconds, which only a later full upload repairs,
+	 * so the client is told which one it got.
+	 */
+	merged: boolean;
 }
 
 /**
@@ -389,17 +397,17 @@ async function syncUserProgress(
 ): Promise<ProgressOutcome> {
 	const hasDecks = Object.keys(deckProgress).length > 0;
 	if (progress === null && streak === null && !hasDecks) {
-		return { error: null, deckSaved: false };
+		return { error: null, deckSaved: false, merged: true };
 	}
 	if (Date.now() >= syncProgressMissingUntil) {
 		const { error } = await supabase.rpc(
 			'sync_progress',
 			syncProgressArgs(progress, streak, hasDecks ? deckProgress : null)
 		);
-		if (!error) return { error: null, deckSaved: hasDecks };
+		if (!error) return { error: null, deckSaved: hasDecks, merged: true };
 		if (!isMissingFunctionError(error)) {
 			console.error('sync: sync_progress failed', error);
-			return { error: 'Failed to update user progress', deckSaved: false };
+			return { error: 'Failed to update user progress', deckSaved: false, merged: false };
 		}
 		syncProgressMissingUntil = Date.now() + SYNC_PROGRESS_RETRY_MS;
 	}
@@ -433,7 +441,7 @@ async function syncUserProgressInSteps(
 		if (existingError) {
 			// Without the stored row the upsert could wind the account back;
 			// fail instead — the client retries on its next result.
-			return { error: 'Failed to read existing user progress', deckSaved: false };
+			return { error: 'Failed to read existing user progress', deckSaved: false, merged: false };
 		}
 		const existing: unknown = data;
 		const stored = isRecord(existing) ? existing : null;
@@ -471,7 +479,7 @@ async function syncUserProgressInSteps(
 					{ onConflict: 'user_id' }
 				);
 			if (updateError) {
-				return { error: 'Failed to update user progress', deckSaved: false };
+				return { error: 'Failed to update user progress', deckSaved: false, merged: false };
 			}
 		}
 	}
@@ -508,9 +516,9 @@ async function syncUserProgressInSteps(
 		}
 	}
 	if (cellResult !== null && cellResult.error) {
-		return { error: 'Failed to merge cell schedule', deckSaved };
+		return { error: 'Failed to merge cell schedule', deckSaved, merged: false };
 	}
-	return { error: null, deckSaved };
+	return { error: null, deckSaved, merged: false };
 }
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -661,5 +669,18 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 		return json({ error: failure }, { status: 500 });
 	}
 
-	return json({ ok: true, deckSaved: progressOutcome.deckSaved, sessionsSkipped });
+	// `progressMerged` and `cellsRejected` tell the client how much of what it
+	// sent the account now holds for good: it stops resending scores only
+	// after a locked merge, and cells only when none of them was turned away.
+	const rawProgressBody = body['progress'];
+	return json({
+		ok: true,
+		deckSaved: progressOutcome.deckSaved,
+		sessionsSkipped,
+		progressMerged: progressOutcome.merged,
+		cellsRejected:
+			progress !== null &&
+			isRecord(rawProgressBody) &&
+			cellsRejected(rawProgressBody['cellSchedule'], progress.cellSchedule)
+	});
 };

@@ -347,17 +347,34 @@
 			.then(async (res) => {
 				if (!res.ok) throw new Error(`sync failed: ${res.status}`);
 				if (sentProgress) markAccountHoldsLocalProgress(syncedUserId);
-				// The account now holds this snapshot (the server merges, so it
-				// holds at least this much): later syncs send only what differs.
+				const parsed: unknown = await res.json().catch(() => null);
+				const reply = isRecord(parsed) ? parsed : {};
 				if (sentSnapshot !== null && generation === syncGeneration && seq > accountProgressSeq) {
-					accountProgress = sentSnapshot;
+					if (reply['progressMerged'] !== true) {
+						// Stored without the row lock (a database that lacks
+						// sync_progress): a sync from another device at the same
+						// moment can still overwrite a score, and only a full
+						// upload repairs that, so keep sending everything.
+						accountProgress = null;
+					} else if (reply['cellsRejected'] === true) {
+						// Some cells were turned away (this device's clock runs
+						// ahead of the server's): the scores are held, the cells
+						// stay pending and go again with the next sync.
+						accountProgress = {
+							...sentSnapshot,
+							cellSchedule: accountProgress?.cellSchedule ?? {}
+						};
+					} else {
+						// The account now holds this snapshot (the server merges,
+						// so it holds at least this much): later syncs send only
+						// what differs.
+						accountProgress = sentSnapshot;
+					}
 					accountProgressSeq = seq;
 				}
-				if (deckJson === null) return;
 				// A failed deck merge doesn't fail the sync, so only the
 				// server's word that it stored them retires these totals.
-				const reply: unknown = await res.json();
-				if (isRecord(reply) && reply['deckSaved'] === true) syncedDeckJson = deckJson;
+				if (deckJson !== null && reply['deckSaved'] === true) syncedDeckJson = deckJson;
 			})
 			.catch(() => {
 				// Leave it for the next flush; the next answer schedules one. Totals

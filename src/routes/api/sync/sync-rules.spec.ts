@@ -5,6 +5,7 @@ import type { Progress } from '$lib/types';
 import {
 	MAX_QUESTIONS_PER_DAY,
 	MAX_STREAK_DAYS,
+	cellsRejected,
 	laterSession,
 	mergeScoreRecords,
 	mergeStreak,
@@ -316,5 +317,22 @@ describe('syncProgressArgs', () => {
 		expect(args.p_cells).toBeNull();
 		expect(args.p_decks).toBeNull();
 		expect(syncProgressArgs(null, streak, null).p_progress).toBeNull();
+	});
+});
+
+describe('cellsRejected', () => {
+	const cell = { last: 1_700_000_000_000, box: 1, streak: 1 };
+
+	it('is false when no schedule was sent or every cell was kept', () => {
+		expect(cellsRejected(undefined, null)).toBe(false);
+		expect(cellsRejected({}, {})).toBe(false);
+		expect(cellsRejected({ 'n:žena:acc:sg': cell }, { 'n:žena:acc:sg': cell })).toBe(false);
+	});
+
+	it('is true when validation dropped a cell, or the whole field', () => {
+		expect(
+			cellsRejected({ 'n:žena:acc:sg': cell, 'n:hrad:gen:pl': cell }, { 'n:žena:acc:sg': cell })
+		).toBe(true);
+		expect(cellsRejected('not a schedule', null)).toBe(true);
 	});
 });

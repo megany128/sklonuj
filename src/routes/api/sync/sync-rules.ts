@@ -267,6 +267,19 @@ export interface ValidatedProgress {
 	longestStreak: number;
 }
 
+/**
+ * True when some of the cells a client sent were not stored: malformed,
+ * under an unknown key, or stamped too far ahead of the server clock (a
+ * device with a fast clock). The sync still succeeds, so the response says so
+ * and the client keeps those cells pending instead of taking them as saved.
+ * `raw` is the `cellSchedule` field as sent, `accepted` what validation kept.
+ */
+export function cellsRejected(raw: unknown, accepted: CellSchedule | null): boolean {
+	if (raw === undefined) return false;
+	if (!isRecord(raw) || accepted === null) return true;
+	return Object.keys(accepted).length < Object.keys(raw).length;
+}
+
 export interface SyncProgressArgs {
 	p_progress: {
 		level: Level;
