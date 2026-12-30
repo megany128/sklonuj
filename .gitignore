@@ -59,3 +59,15 @@ supabase/.temp/
 
 # Python bytecode from pipeline scripts
 __pycache__/
+
+# iOS app (mobile/): build output and generated files
+mobile/.svelte-kit/
+mobile/build/
+mobile/ios/App/App/public/
+mobile/ios/App/App/capacitor.config.json
+mobile/ios/App/App/config.xml
+mobile/ios/capacitor-cordova-ios-plugins/
+mobile/ios/DerivedData/
+mobile/ios/build/
+mobile/ios/App/Pods/
+xcuserdata/
