@@ -1,6 +1,9 @@
 // Pure rules for /api/sync: what a signed-in client may store and how an
 // incoming payload is combined with the stored row. Kept apart from the
 // handler so they can be tested without a database.
+import type { DeckProgress } from '$lib/engine/deck-progress';
+import { MAX_CELL_CLOCK_SKEW_MS, MAX_CELL_SCHEDULE_KEYS } from '$lib/engine/spacing';
+import type { CellSchedule } from '$lib/types';
 import { isRecord } from '$lib/utils/is-record';
 import { practiceDate } from '$lib/utils/practice-week';
 
@@ -57,6 +60,16 @@ export function mergeScoreRecords(stored: unknown, incoming: ScoresRecord): Scor
 		}
 	}
 	return merged;
+}
+
+/** The later of two `last_session` timestamps; empty or unparsable ones lose. */
+export function laterSession(stored: unknown, incoming: string): string {
+	if (typeof stored !== 'string' || stored === '') return incoming;
+	if (incoming === '') return stored;
+	const storedMs = Date.parse(stored);
+	const incomingMs = Date.parse(incoming);
+	if (Number.isNaN(storedMs)) return incoming;
+	return storedMs > incomingMs ? stored : incoming;
 }
 
 // ---------------------------------------------------------------------------
@@ -234,4 +247,81 @@ export function mergeStreak(stored: unknown, incoming: StreakPayload): StreakCol
 		columns.current_streak = incoming.currentStreak;
 	}
 	return columns;
+}
+
+// ---------------------------------------------------------------------------
+// The one-call sync (migration 047)
+// ---------------------------------------------------------------------------
+
+export type Level = 'A1' | 'A2' | 'B1' | 'B2';
+
+/** A `progress` payload that passed validation. */
+export interface ValidatedProgress {
+	level: Level;
+	caseScores: ScoresRecord;
+	paradigmScores: ScoresRecord;
+	lemmaScores: ScoresRecord;
+	/** null when the client sent no schedule: leave the stored column untouched. */
+	cellSchedule: CellSchedule | null;
+	lastSession: string;
+	longestStreak: number;
+}
+
+export interface SyncProgressArgs {
+	p_progress: {
+		level: Level;
+		case_scores: ScoresRecord;
+		paradigm_scores: ScoresRecord;
+		lemma_scores: ScoresRecord;
+		last_session: string;
+		longest_answer_streak: number;
+	} | null;
+	p_streak: {
+		current_streak: number;
+		longest_streak: number;
+		last_practice_date: string;
+	} | null;
+	p_cells: CellSchedule | null;
+	p_decks: DeckProgress | null;
+	p_cell_limit: number;
+	p_skew_ms: number;
+}
+
+/**
+ * The arguments of `sync_progress`, which merges all of it into the caller's
+ * row under one lock. A null argument leaves its columns alone; the function
+ * applies the same rules as `mergeScoreRecords`, `laterSession` and
+ * `mergeStreak` above, and re-applies the schedule's clock-skew and size
+ * guards against the database clock.
+ */
+export function syncProgressArgs(
+	progress: ValidatedProgress | null,
+	streak: StreakPayload | null,
+	decks: DeckProgress | null
+): SyncProgressArgs {
+	return {
+		p_progress:
+			progress === null
+				? null
+				: {
+						level: progress.level,
+						case_scores: progress.caseScores,
+						paradigm_scores: progress.paradigmScores,
+						lemma_scores: progress.lemmaScores,
+						last_session: progress.lastSession,
+						longest_answer_streak: progress.longestStreak
+					},
+		p_streak:
+			streak === null
+				? null
+				: {
+						current_streak: streak.currentStreak,
+						longest_streak: streak.longestStreak,
+						last_practice_date: streak.lastPracticeDate
+					},
+		p_cells: progress?.cellSchedule ?? null,
+		p_decks: decks,
+		p_cell_limit: MAX_CELL_SCHEDULE_KEYS,
+		p_skew_ms: MAX_CELL_CLOCK_SKEW_MS
+	};
 }

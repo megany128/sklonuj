@@ -133,6 +133,50 @@ describe('signed-in sync batching', () => {
 		expect(syncPosts).toHaveLength(1);
 	});
 
+	it('sends everything once, then only what the next answer changed', async () => {
+		// Progress the account has never been told about: fifty lemma scores.
+		const lemmaScores: Record<string, { attempts: number; correct: number }> = {};
+		for (let i = 0; i < 50; i++) lemmaScores[`slovo${i}_acc_sg`] = { attempts: 2, correct: 1 };
+		localStorage.setItem(
+			'sklonuj_progress',
+			JSON.stringify({
+				level: 'A1',
+				caseScores: { acc_sg: { attempts: 100, correct: 50 } },
+				paradigmScores: {},
+				lemmaScores,
+				cellSchedule: {},
+				lastSession: '2026-12-01T10:00:00.000Z',
+				longestStreak: 0
+			})
+		);
+		window.dispatchEvent(new StorageEvent('storage', { key: 'sklonuj_progress' }));
+
+		await answerOneQuestion();
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(1);
+		const first = syncPosts[0]['progress'];
+		const firstLemmas = isRecord(first) ? first['lemmaScores'] : null;
+		expect(isRecord(firstLemmas) && Object.keys(firstLemmas).length).toBeGreaterThanOrEqual(50);
+
+		// The reply has to land before the page knows the account holds it.
+		await wait(50);
+		await page.getByRole('button', { name: 'Next question' }).click();
+		const skip = page.getByRole('button', { name: 'Skip', exact: true });
+		await expect.element(skip).toBeInTheDocument();
+		await skip.click();
+		await expect.element(skip).not.toBeInTheDocument();
+		window.dispatchEvent(new Event('pagehide'));
+		expect(syncPosts).toHaveLength(2);
+
+		const second = syncPosts[1]['progress'];
+		const secondLemmas = isRecord(second) ? second['lemmaScores'] : null;
+		const secondCases = isRecord(second) ? second['caseScores'] : null;
+		// One answer touches one lemma key and one case key.
+		expect(isRecord(secondLemmas) && Object.keys(secondLemmas).length).toBeLessThanOrEqual(1);
+		expect(isRecord(secondCases) && Object.keys(secondCases).length).toBe(1);
+		expect(isRecord(second) && second['level']).toBe('A1');
+	});
+
 	it('sends the pending answer when the page is left for another route', async () => {
 		await answerOneQuestion();
 		expect(syncPosts).toHaveLength(0);

@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { progressSyncPayload } from '$lib/engine/sync-delta';
+import { MAX_CELL_CLOCK_SKEW_MS, MAX_CELL_SCHEDULE_KEYS } from '$lib/engine/spacing';
+import type { Progress } from '$lib/types';
 import {
 	MAX_QUESTIONS_PER_DAY,
 	MAX_STREAK_DAYS,
+	laterSession,
 	mergeScoreRecords,
 	mergeStreak,
 	parseDateOnly,
 	sessionBoundsViolation,
-	validateStreak
+	syncProgressArgs,
+	validateStreak,
+	type ValidatedProgress
 } from './sync-rules';
 
 // 12:00 UTC on Wednesday 2026-12-16: practice day and UTC day agree.
@@ -214,5 +220,101 @@ describe('mergeStreak', () => {
 				{ currentStreak: 1, longestStreak: 1, lastPracticeDate: '2026-12-16' }
 			)
 		).toEqual({ current_streak: 1, longest_streak: 1, last_practice_date: '2026-12-16' });
+	});
+});
+
+describe('laterSession', () => {
+	it('keeps the later of the two timestamps', () => {
+		const earlier = '2026-12-15T10:00:00.000Z';
+		const later = '2026-12-16T09:00:00.000Z';
+		expect(laterSession(earlier, later)).toBe(later);
+		expect(laterSession(later, earlier)).toBe(later);
+	});
+
+	it('lets an empty or unreadable side lose', () => {
+		const stamp = '2026-12-16T09:00:00.000Z';
+		expect(laterSession('', stamp)).toBe(stamp);
+		expect(laterSession(stamp, '')).toBe(stamp);
+		expect(laterSession('not a date', stamp)).toBe(stamp);
+		expect(laterSession(null, stamp)).toBe(stamp);
+	});
+});
+
+describe('a sync that carries only what changed', () => {
+	// What the account holds, and the same learner two answers later.
+	const account: Progress = {
+		level: 'A2',
+		caseScores: { acc_sg: { attempts: 10, correct: 7 }, gen_pl: { attempts: 3, correct: 1 } },
+		paradigmScores: { žena_acc_sg: { attempts: 4, correct: 4 } },
+		lemmaScores: { kniha_acc_sg: { attempts: 2, correct: 2 } },
+		cellSchedule: {},
+		lastSession: '2026-12-16T09:00:00.000Z',
+		longestStreak: 6
+	};
+	const local: Progress = {
+		...account,
+		caseScores: { ...account.caseScores, acc_sg: { attempts: 12, correct: 8 } },
+		lemmaScores: {
+			...account.lemmaScores,
+			kniha_acc_sg: { attempts: 3, correct: 2 },
+			ulice_acc_sg: { attempts: 1, correct: 1 }
+		}
+	};
+
+	it('merges into the stored row to the same result as sending everything', () => {
+		const delta = progressSyncPayload(local, account);
+		const full = progressSyncPayload(local, null);
+		expect(Object.keys(delta.lemmaScores)).toHaveLength(2);
+		const columns: readonly ('caseScores' | 'paradigmScores' | 'lemmaScores')[] = [
+			'caseScores',
+			'paradigmScores',
+			'lemmaScores'
+		];
+		for (const column of columns) {
+			expect(mergeScoreRecords(account[column], delta[column])).toEqual(
+				mergeScoreRecords(account[column], full[column])
+			);
+		}
+	});
+});
+
+describe('syncProgressArgs', () => {
+	const progress: ValidatedProgress = {
+		level: 'B1',
+		caseScores: { acc_sg: { attempts: 2, correct: 1 } },
+		paradigmScores: {},
+		lemmaScores: { kniha_acc_sg: { attempts: 2, correct: 1 } },
+		cellSchedule: { 'n:žena:acc:sg': { last: 1_700_000_000_000, box: 1, streak: 1 } },
+		lastSession: '2026-12-16T09:00:00.000Z',
+		longestStreak: 4
+	};
+	const streak = { currentStreak: 3, longestStreak: 9, lastPracticeDate: '2026-12-16' };
+
+	it('names every column the function merges, and passes the guards', () => {
+		expect(
+			syncProgressArgs(progress, streak, { verbs: { attempts: 3, correct: 2, last: 5 } })
+		).toEqual({
+			p_progress: {
+				level: 'B1',
+				case_scores: progress.caseScores,
+				paradigm_scores: {},
+				lemma_scores: progress.lemmaScores,
+				last_session: '2026-12-16T09:00:00.000Z',
+				longest_answer_streak: 4
+			},
+			p_streak: { current_streak: 3, longest_streak: 9, last_practice_date: '2026-12-16' },
+			p_cells: progress.cellSchedule,
+			p_decks: { verbs: { attempts: 3, correct: 2, last: 5 } },
+			p_cell_limit: MAX_CELL_SCHEDULE_KEYS,
+			p_skew_ms: MAX_CELL_CLOCK_SKEW_MS
+		});
+	});
+
+	it('passes null for what the client did not send, which leaves those columns alone', () => {
+		const args = syncProgressArgs({ ...progress, cellSchedule: null }, null, null);
+		expect(args.p_streak).toBeNull();
+		expect(args.p_cells).toBeNull();
+		expect(args.p_decks).toBeNull();
+		expect(syncProgressArgs(null, streak, null).p_progress).toBeNull();
 	});
 });
