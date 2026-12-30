@@ -20,11 +20,14 @@
 		node.focus({ preventScroll: true });
 	}
 
+	// Escape closes the card. Only a rundown's second button means "close"
+	// ("Not now"); an intro's skips the rest of the deck's intro, which a
+	// reflexive Escape should not do.
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && onSecondary) {
-			e.preventDefault();
-			onSecondary();
-		}
+		if (e.key !== 'Escape') return;
+		e.preventDefault();
+		if (card.kind === 'struggle' && onSecondary) onSecondary();
+		else onPrimary();
 	}
 </script>
 
@@ -97,16 +100,67 @@
 		</dl>
 	{/if}
 
-	{#if card.examples && card.examples.length > 0}
-		<ul
-			class="mt-4 flex flex-col gap-1.5 rounded-xl px-4 py-3 text-sm leading-loose text-text-default sm:text-base"
-			style={hex ? `background-color: ${hex}1a` : undefined}
-			class:bg-shaded-background={!hex}
-		>
-			{#each card.examples as ex, i (i)}
-				<li>{@render phrase(ex, card.highlight === 'chip' ? 'chip' : 'case')}</li>
-			{/each}
-		</ul>
+	{#snippet examples()}
+		{#if card.examples && card.examples.length > 0}
+			<ul
+				class="flex flex-col gap-1.5 rounded-xl px-4 py-3 text-sm leading-loose text-text-default sm:text-base {card.table
+					? 'sm:flex-1'
+					: 'mt-4'}"
+				style={hex ? `background-color: ${hex}1a` : undefined}
+				class:bg-shaded-background={!hex}
+			>
+				{#each card.examples as ex, i (i)}
+					<li>{@render phrase(ex, card.highlight === 'chip' ? 'chip' : 'case')}</li>
+				{/each}
+			</ul>
+		{/if}
+	{/snippet}
+
+	{#if card.table}
+		<!-- The forms beside their examples where there is room, so the card stays
+		     short. The table keeps a real share of the width, never a thin strip;
+		     the examples stay as tall as their sentences, centred on the table. -->
+		<div class="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
+			<table
+				class="text-left text-sm sm:min-w-[45%] sm:shrink-0 sm:text-base"
+				data-testid="learning-card-table"
+			>
+				<thead>
+					<tr>
+						{#each card.table.head as heading, i (i)}
+							{#if heading === ''}
+								<td></td>
+							{:else}
+								<th scope="col" class="pb-1 pr-6 text-xs font-normal text-text-subtitle"
+									>{heading}</th
+								>
+							{/if}
+						{/each}
+					</tr>
+				</thead>
+				<tbody>
+					{#each card.table.rows as row (row.label)}
+						<tr class="border-t border-card-stroke">
+							<th scope="row" class="py-0.5 pr-6 font-normal whitespace-nowrap text-text-subtitle"
+								>{row.label}</th
+							>
+							{#each row.cells as cell, i (i)}
+								<td class="py-0.5 pr-6 whitespace-nowrap text-text-default">
+									{#if cell}
+										{@render phrase(cell, hex ? 'case' : 'plain')}
+									{:else}
+										<span class="text-text-subtitle" aria-label="no form">–</span>
+									{/if}
+								</td>
+							{/each}
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+			{@render examples()}
+		</div>
+	{:else}
+		{@render examples()}
 	{/if}
 
 	{#if card.note}

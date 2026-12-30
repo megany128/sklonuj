@@ -161,7 +161,7 @@ describe('Numbers deck', () => {
 		const def = focusDef('numbers');
 		expect(def.unlockLevel).toBe('A2');
 		expect(def.bothNumbers).toBe(true);
-		// The other decks leave the number setting alone.
+		// The noun decks and Ten, ta, to leave the number setting alone.
 		expect(FOCUS_DEFS.filter((d) => !d.bothNumbers).map((d) => d.id)).toEqual([
 			'direction',
 			'verbs',

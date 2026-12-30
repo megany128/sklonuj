@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { deckCells, deckQuery, grammarDecks, paradigmDecks, sentenceCountLabel } from './decks';
-import { loadTemplates } from './drill';
-import { demonstrativeFrames, determinerSentenceTemplates } from './determiners';
+import { allDeckTemplates } from './deck-sources';
+import { demonstrativeFrames } from './determiners';
+import { loadPronounTemplates } from './pronoun-drill';
 import { ALL_PARADIGMS } from '../types';
 import { focusDef } from './focus';
 
-// What the Decks page passes in: noun sentences plus the determiner deck's own.
-const templates = [...loadTemplates(), ...determinerSentenceTemplates()];
+// What the Decks page passes in: every deck's sentences.
+const templates = allDeckTemplates();
 
 describe('grammar decks', () => {
 	it('lists every deck with its sentences and cases for the level', () => {
@@ -16,7 +17,8 @@ describe('grammar decks', () => {
 			'verbs',
 			'demonstratives',
 			'numbers',
-			'determiners'
+			'determiners',
+			'pronouns'
 		]);
 		for (const d of decks) {
 			expect(d.unlocked).toBe(true);
@@ -40,6 +42,21 @@ describe('grammar decks', () => {
 		);
 		expect(ten?.total).toBe(frames.length);
 		expect(deckQuery('demonstratives')).toBe('?deck=ten-ta-to');
+	});
+
+	it('Pronouns opens at A2 with three cases, and adds the locative and instrumental at B1', () => {
+		const deck = (level: 'A1' | 'A2' | 'B1') =>
+			grammarDecks(level, templates, {}).find((d) => d.def.id === 'pronouns');
+		expect(deck('A1')?.unlocked).toBe(false);
+		const a2 = deck('A2');
+		expect(a2?.unlocked).toBe(true);
+		expect(a2?.cases).toEqual(['gen', 'dat', 'acc']);
+		// já and my are different pronouns, not a harder number: both from the start.
+		expect(a2?.completion.total).toBe(6);
+		const b1 = deck('B1');
+		expect(b1?.cases).toEqual(['gen', 'dat', 'acc', 'loc', 'ins']);
+		expect(b1?.sentences).toBe(loadPronounTemplates().length);
+		expect(deckQuery('pronouns')).toBe('?deck=pronouns');
 	});
 
 	it('a deck above the level is listed as locked', () => {

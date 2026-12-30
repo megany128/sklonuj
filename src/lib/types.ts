@@ -19,7 +19,13 @@ export type DrillType =
  * A grammar topic with its own deck on the Decks page (see `engine/focus.ts`).
  * Templates opt in through their `topics` list.
  */
-export type FocusTopic = 'direction' | 'verbs' | 'numbers' | 'demonstratives' | 'determiners';
+export type FocusTopic =
+	| 'direction'
+	| 'verbs'
+	| 'numbers'
+	| 'demonstratives'
+	| 'determiners'
+	| 'pronouns';
 
 export const CASE_LABELS: Record<Case, string> = {
 	nom: 'Nominative',

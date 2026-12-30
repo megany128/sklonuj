@@ -55,7 +55,7 @@ import {
  */
 
 /** Which sentences and words a determiner question comes from. */
-export type DeterminerSet = NonNullable<FocusDef['source']>;
+export type DeterminerSet = Exclude<NonNullable<FocusDef['source']>, 'pronouns'>;
 
 interface RawDeterminer {
 	lemma: string;
@@ -485,6 +485,8 @@ export interface DeterminerPick {
 	nounFilter?: (noun: WordEntry) => boolean;
 	/** Ten questions only: ask plurals without the A2 singular-first gate. */
 	skipSingularFirst?: boolean;
+	/** Only these sentences (a deck's intro keeps to the steps met so far). */
+	templateFilter?: (template: SentenceTemplate) => boolean;
 	cases: readonly Case[];
 	numbers: readonly Number_[];
 	difficulties: readonly string[];
@@ -504,7 +506,8 @@ export function pickDeterminerQuestion(pick: DeterminerPick): DrillQuestion | nu
 	const fits = (t: SentenceTemplate) =>
 		pick.cases.includes(t.requiredCase) &&
 		pick.numbers.includes(t.number) &&
-		pick.difficulties.includes(t.difficulty);
+		pick.difficulties.includes(t.difficulty) &&
+		(pick.templateFilter === undefined || pick.templateFilter(t));
 	const chosen =
 		set === 'demonstratives'
 			? pickFrame(pick, fits, random)
